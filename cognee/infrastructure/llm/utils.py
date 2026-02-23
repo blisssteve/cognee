@@ -64,8 +64,10 @@ def get_model_max_completion_tokens(model_name: str) -> int | None:
     max_completion_tokens: int | None = None
 
     if model_name in litellm.model_cost:
-        if "max_tokens" in litellm.model_cost[model_name]:
-            max_completion_tokens = litellm.model_cost[model_name]["max_tokens"]
+        model_info = litellm.model_cost[model_name]
+        # Some models use "max_tokens", others use "max_output_tokens"
+        max_completion_tokens = model_info.get("max_tokens") or model_info.get("max_output_tokens")
+        if max_completion_tokens is not None:
             logger.debug(f"Max input tokens for {model_name}: {max_completion_tokens}")
         else:
             logger.debug(

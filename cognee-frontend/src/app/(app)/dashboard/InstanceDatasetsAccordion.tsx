@@ -28,6 +28,8 @@ export default function InstanceDatasetsAccordion({ searchValue, onDatasetsChang
     setTrue: setCloudCogneeConnected,
   } = useBoolean(isCloudEnvironment());
 
+  const isCloudEnv = isCloudEnvironment();
+
   const checkConnectionToCloudCognee = useCallback((apiKey?: string) => {
       if (apiKey) {
         setApiKey(apiKey);
@@ -43,8 +45,10 @@ export default function InstanceDatasetsAccordion({ searchValue, onDatasetsChang
     };
 
     checkConnectionToLocalCognee();
-    checkConnectionToCloudCognee();
-  }, [checkConnectionToCloudCognee, instances.localCognee, setCloudCogneeConnected, setLocalCogneeConnected]);
+    if (isCloudEnv) {
+      checkConnectionToCloudCognee();
+    }
+  }, [checkConnectionToCloudCognee, instances.localCognee, isCloudEnv, setCloudCogneeConnected, setLocalCogneeConnected]);
 
   const {
     value: isCloudConnectedModalOpen,
@@ -62,8 +66,6 @@ export default function InstanceDatasetsAccordion({ searchValue, onDatasetsChang
         closeCloudConnectionModal();
       });
   };
-
-  const isCloudEnv = isCloudEnvironment();
 
   return (
     <div className={classNames("flex flex-col", {
