@@ -207,3 +207,6 @@ deployment/helm/values-local.yml
 
 # Performance test results
 cognee/tests/performance/results
+
+*.pdf
+*.pdf:Zone.Identifier
