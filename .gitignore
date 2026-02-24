@@ -211,3 +211,7 @@ cognee/tests/performance/results
 *.pdf
 *.pdf:Zone.Identifier
 data/
+
+# Personal Scripts
+scripts/personal/*
+!scripts/personal/.gitkeep
