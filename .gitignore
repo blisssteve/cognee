@@ -210,3 +210,4 @@ cognee/tests/performance/results
 
 *.pdf
 *.pdf:Zone.Identifier
+data/
