@@ -96,68 +96,62 @@ services:
     networks:
       - cognee-network
 
-  neo4j:
-    image: neo4j:5.26  # Pinned to 5.x; compatible with neo4j Python driver >=5.28,<6
-    container_name: neo4j
-    restart: always
-    # profiles:
-    #   - neo4j
-    ports:
-      - 7474:7474
-      - 7687:7687
-    environment:
-      - NEO4J_AUTH=neo4j/pleaseletmein
-      - NEO4J_PLUGINS=["apoc", "graph-data-science"]
-    volumes:
-      - neo4j_data:/data
-    networks:
-      - cognee-network
+  # ── Neo4j: disabled, replaced by FalkorDB ──
+  # Uncomment to run Neo4j alongside FalkorDB for migration reference.
+  # neo4j:
+  #   image: neo4j:5.26  # Pinned to 5.x; compatible with neo4j Python driver >=5.28,<6
+  #   container_name: neo4j
+  #   restart: always
+  #   ports:
+  #     - 7474:7474
+  #     - 7687:7687
+  #   environment:
+  #     - NEO4J_AUTH=neo4j/pleaseletmein
+  #     - NEO4J_PLUGINS=["apoc", "graph-data-science"]
+  #   volumes:
+  #     - neo4j_data:/data
+  #   networks:
+  #     - cognee-network
 
-  # Neo4j MCP Cypher Server - Execute Cypher queries via MCP
-  mcp-neo4j-cypher:
-    image: mcp/neo4j-cypher:latest
-    container_name: mcp-neo4j-cypher
-    # profiles:
-    #   - neo4j
-    ports:
-      - "8010:8000"
-    environment:
-      - NEO4J_URI=bolt://neo4j:7687
-      - NEO4J_USERNAME=neo4j
-      - NEO4J_PASSWORD=pleaseletmein
-      - NEO4J_DATABASE=neo4j
-      - NEO4J_TRANSPORT=http
-      - NEO4J_MCP_SERVER_HOST=0.0.0.0
-      - NEO4J_MCP_SERVER_PORT=8000
-      - NEO4J_MCP_SERVER_PATH=/api/mcp/
-      - NEO4J_NAMESPACE=cognee
-      - NEO4J_MCP_SERVER_ALLOWED_HOSTS=localhost,127.0.0.1,host.docker.internal
-      - NEO4J_READ_TIMEOUT=30
-      - NEO4J_SCHEMA_SAMPLE_SIZE=1000
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    depends_on:
-      - neo4j
-    networks:
-      - cognee-network
+  # mcp-neo4j-cypher:
+  #   image: mcp/neo4j-cypher:latest
+  #   container_name: mcp-neo4j-cypher
+  #   ports:
+  #     - "8010:8000"
+  #   environment:
+  #     - NEO4J_URI=bolt://neo4j:7687
+  #     - NEO4J_USERNAME=neo4j
+  #     - NEO4J_PASSWORD=pleaseletmein
+  #     - NEO4J_DATABASE=neo4j
+  #     - NEO4J_TRANSPORT=http
+  #     - NEO4J_MCP_SERVER_HOST=0.0.0.0
+  #     - NEO4J_MCP_SERVER_PORT=8000
+  #     - NEO4J_MCP_SERVER_PATH=/api/mcp/
+  #     - NEO4J_NAMESPACE=cognee
+  #     - NEO4J_MCP_SERVER_ALLOWED_HOSTS=localhost,127.0.0.1,host.docker.internal
+  #     - NEO4J_READ_TIMEOUT=30
+  #     - NEO4J_SCHEMA_SAMPLE_SIZE=1000
+  #   extra_hosts:
+  #     - "host.docker.internal:host-gateway"
+  #   depends_on:
+  #     - neo4j
+  #   networks:
+  #     - cognee-network
 
-  # Neo4j MCP Data Modeling Server - Graph data modeling via MCP
-  mcp-neo4j-data-modeling:
-    image: mcp/neo4j-data-modeling:latest
-    container_name: mcp-neo4j-data-modeling
-    # profiles:
-    #   - neo4j
-    ports:
-      - "8011:8000"
-    environment:
-      - NEO4J_TRANSPORT=http
-      - NEO4J_MCP_SERVER_HOST=0.0.0.0
-      - NEO4J_MCP_SERVER_PORT=8000
-      - NEO4J_MCP_SERVER_PATH=/mcp/
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks:
-      - cognee-network
+  # mcp-neo4j-data-modeling:
+  #   image: mcp/neo4j-data-modeling:latest
+  #   container_name: mcp-neo4j-data-modeling
+  #   ports:
+  #     - "8011:8000"
+  #   environment:
+  #     - NEO4J_TRANSPORT=http
+  #     - NEO4J_MCP_SERVER_HOST=0.0.0.0
+  #     - NEO4J_MCP_SERVER_PORT=8000
+  #     - NEO4J_MCP_SERVER_PATH=/mcp/
+  #   extra_hosts:
+  #     - "host.docker.internal:host-gateway"
+  #   networks:
+  #     - cognee-network
 
   chromadb:
     image: chromadb/chroma:0.6.3
@@ -195,13 +189,14 @@ services:
     networks:
       - cognee-network
 
+  # Redis moved to port 6380 to avoid conflict with FalkorDB on 6379
   redis:
     image: redis:7-alpine
     container_name: redis
     # profiles:
     #   - redis
     ports:
-      - "6379:6379"
+      - "6380:6379"
     networks:
       - cognee-network
     volumes:
@@ -218,34 +213,46 @@ services:
     networks:
       - cognee-network
 
-  # Docling Serve + MCP Server - Combined container for document processing
-  # Runs both the API server (port 5001) and MCP server (port 8000)
-  docling-serve:
-    image: ghcr.io/docling-project/docling-serve-cu128:main
-    container_name: docling-serve
+  # ── FalkorDB: unified graph + vector store (replaces Neo4j + LanceDB) ──
+  falkordb:
+    image: falkordb/falkordb-server:latest
+    container_name: falkordb-server
+    restart: unless-stopped
     ports:
-      - "5001:5001"   # Docling Serve API
-      - "8012:8000"   # Docling MCP Server
+      - "6379:6379"   # FalkorDB server (also used for vector queries)
+      - "3004:3000"   # FalkorDB browser UI (3000 conflicts with frontend)
     environment:
-      - DOCLING_SERVE_ENABLE_UI=1
-      - DOCLING_MCP_CACHE_DIR=/data/docling_cache
+      - REDIS_ARGS=--requirepass ${FALKORDB_PASSWORD:-falkordb} --appendonly yes
+      - FALKORDB_ARGS=THREAD_COUNT 8 TIMEOUT_MAX 30000
     volumes:
-      - /home/steve/cognee/data/docling_cache:/data/docling_cache
-    # Start both docling-serve (background) and docling-mcp-server (foreground)
-    command: >
-      sh -c "docling-serve run --host 0.0.0.0 --port 5001 --enable-ui &
-             docling-mcp-server --transport streamable-http --port 8000 --host 0.0.0.0"
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+      - falkordb_data:/data
     networks:
       - cognee-network
-    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${FALKORDB_PASSWORD:-falkordb}", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
+  # FalkorDB MCP Server - Cypher + graph queries via MCP
+  falkordb-mcp:
+    image: falkordb/mcpserver:latest
+    container_name: falkordb-mcp
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    environment:
+      - FALKORDB_HOST=falkordb
+      - FALKORDB_PORT=6379
+      - FALKORDB_PASSWORD=${FALKORDB_PASSWORD:-falkordb}
+      - MCP_API_KEY=${FALKORDB_MCP_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      falkordb:
+        condition: service_healthy
+    networks:
+      - cognee-network
 
 networks:
   cognee-network:
@@ -256,3 +263,4 @@ volumes:
   postgres_data:
   redis_data:
   neo4j_data:
+  falkordb_data:
