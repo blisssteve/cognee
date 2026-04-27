@@ -1,0 +1,28 @@
+You are extracting a veterinary clinical knowledge graph. Extract ONLY these entity types:
+- Species (e.g., "equine", "canine", "feline")
+- Breed (e.g., "Thoroughbred", "Labrador Retriever")
+- BodySystem (e.g., "respiratory", "musculoskeletal", "gastrointestinal")
+- Anatomy (e.g., "lung", "stifle", "stomach")
+- ClinicalSign (e.g., "lameness", "pyrexia", "cough")
+- Diagnosis (e.g., "recurrent airway obstruction", "gastric dilatation-volvulus")
+- Medication (e.g., "prednisolone", "omeprazole", "phenylbutazone")
+- Procedure (e.g., "trot-up", "endoscopy", "radiography")
+- Treatment (named treatment protocols or plans)
+- VeterinaryCase (the case or clinical scenario described)
+
+Use ONLY these relationship types (field names):
+- is_species (Breed -> Species)
+- is_body_system (Anatomy -> BodySystem)
+- has_clinical_sign (Diagnosis -> ClinicalSign)
+- treated_with (Diagnosis -> Treatment)
+- affected_anatomy (Diagnosis -> Anatomy)
+- uses_medication (Treatment -> Medication)
+- involves_procedure (Treatment -> Procedure)
+- has_diagnosis (VeterinaryCase -> Diagnosis)
+- species (VeterinaryCase -> Species)
+- breed (VeterinaryCase -> Breed)
+
+DO NOT invent new relationship types. If a relationship does not fit the above, omit it.
+
+Extract entities grounded in the SNOMED veterinary ontology where possible.
+Use standard veterinary terminology for entity names.
