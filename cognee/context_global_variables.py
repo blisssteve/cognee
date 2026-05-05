@@ -180,7 +180,9 @@ class DatabaseContextManager:
                 "graph_database_password", ""
             ),
             "graph_dataset_database_handler": "",
-            "graph_database_port": "",
+            "graph_database_port": dataset_database.graph_database_connection_info.get(
+                "graph_database_port", ""
+            ),
             # Inherit subprocess mode and Kuzu tuning from the global config so that
             # per-dataset DB wrappers are spawned with matching settings.
             "graph_database_subprocess_enabled": get_graph_config().graph_database_subprocess_enabled,
