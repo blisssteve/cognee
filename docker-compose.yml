@@ -31,6 +31,7 @@ services:
       # Keep these explicit so shell-level GRAPH_/VECTOR_ vars cannot override .env.
       - GRAPH_DATABASE_PROVIDER=ladybug
       - GRAPH_DATASET_DATABASE_HANDLER=ladybug
+      - GRAPH_FILENAME=cognee_graph_ladybug
       - GRAPH_DATABASE_URL=
       - GRAPH_DATABASE_PORT=123
       - VECTOR_DB_PROVIDER=pgvector
