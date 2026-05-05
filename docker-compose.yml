@@ -45,7 +45,7 @@ services:
       - VECTOR_DB_KEY=
       - CACHE_HOST=redis
       - CACHE_PORT=6379
-      - GUNICORN_WORKERS=2
+      - GUNICORN_WORKERS=1
     extra_hosts:
       # Allows the container to reach your local machine using "host.docker.internal" instead of "localhost"
       - "host.docker.internal:host-gateway"
