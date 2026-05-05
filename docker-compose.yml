@@ -12,6 +12,9 @@ services:
       - .env:/app/.env
       - ./data:/home/steve/cognee/data
       - /home/steve:/home/steve
+      - ladybug_data:/data/ladybug
+      # Uncomment to allow ingestion of local files from host:
+      # - /path/to/your/data:/data
     env_file:
       - .env
     environment:
@@ -31,6 +34,7 @@ services:
       # Keep these explicit so shell-level GRAPH_/VECTOR_ vars cannot override .env.
       - GRAPH_DATABASE_PROVIDER=ladybug
       - GRAPH_DATASET_DATABASE_HANDLER=ladybug
+      - GRAPH_FILE_PATH=/data/ladybug
       - GRAPH_FILENAME=cognee_graph_ladybug
       - GRAPH_DATABASE_URL=
       - GRAPH_DATABASE_PORT=123
@@ -293,3 +297,4 @@ volumes:
   redis_data:
   neo4j_data:
   falkordb_data:
+  ladybug_data:
