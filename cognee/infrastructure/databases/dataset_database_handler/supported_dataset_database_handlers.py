@@ -27,3 +27,12 @@ supported_dataset_database_handlers = {
     },
     "kuzu": {"handler_instance": LadybugDatasetDatabaseHandler, "handler_provider": "kuzu"},
 }
+
+# Community adapters can add dataset handlers (for example Steve's legacy
+# FalkorDB rows use falkor_graph_local/falkor_vector_local). Importing the
+# adapter from graph/vector factories is too late for backend-access-control
+# context resolution, which resolves dataset handlers before engines are built.
+try:
+    import cognee_community_hybrid_adapter_falkor.register  # noqa: F401
+except Exception:
+    pass
