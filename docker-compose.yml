@@ -21,6 +21,30 @@ services:
       - LOG_LEVEL=INFO
       # CAUTION: Default '*' allows all origins. Override with specific domains in production.
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-*}
+      # Override .env hostnames to use Docker service names
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=cognee_db
+      - DB_USERNAME=cognee
+      - DB_PASSWORD=cognee
+      # Ladybug graph + pgvector vector store for backend access control.
+      # Keep these explicit so shell-level GRAPH_/VECTOR_ vars cannot override .env.
+      - GRAPH_DATABASE_PROVIDER=ladybug
+      - GRAPH_DATASET_DATABASE_HANDLER=ladybug
+      - GRAPH_DATABASE_URL=
+      - GRAPH_DATABASE_PORT=123
+      - VECTOR_DB_PROVIDER=pgvector
+      - VECTOR_DATASET_DATABASE_HANDLER=pgvector
+      - VECTOR_DB_HOST=postgres
+      - VECTOR_DB_PORT=5432
+      - VECTOR_DB_NAME=cognee_db
+      - VECTOR_DB_USERNAME=cognee
+      - VECTOR_DB_PASSWORD=cognee
+      - VECTOR_DB_URL=
+      - VECTOR_DB_KEY=
+      - CACHE_HOST=redis
+      - CACHE_PORT=6379
+      - GUNICORN_WORKERS=2
     extra_hosts:
       # Allows the container to reach your local machine using "host.docker.internal" instead of "localhost"
       - "host.docker.internal:host-gateway"
@@ -213,8 +237,10 @@ services:
     networks:
       - cognee-network
 
-  # ── FalkorDB: unified graph + vector store (replaces Neo4j + LanceDB) ──
+  # ── FalkorDB: optional PoC/sidecar only; Ladybug + pgvector are the active Cognee backends ──
   falkordb:
+    profiles:
+      - falkor
     image: falkordb/falkordb-server:latest
     container_name: falkordb-server
     restart: unless-stopped
@@ -234,8 +260,10 @@ services:
       timeout: 10s
       retries: 3
 
-  # FalkorDB MCP Server - Cypher + graph queries via MCP
+  # FalkorDB MCP Server - optional PoC/sidecar only
   falkordb-mcp:
+    profiles:
+      - falkor
     image: falkordb/mcpserver:latest
     container_name: falkordb-mcp
     restart: unless-stopped
