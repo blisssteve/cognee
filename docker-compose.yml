@@ -120,7 +120,7 @@ services:
       - ./cognee-frontend/public:/app/public
       - ./cognee-frontend/.env:/app/.env
     ports:
-      - 3000:3000
+      - 3005:3000
       # - 9229:9229 # Debugging
     networks:
       - cognee-network
