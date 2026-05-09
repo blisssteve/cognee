@@ -705,7 +705,11 @@ async def _remember_inner(
     if remaining:
         raise TypeError(f"Unexpected keyword arguments: {', '.join(remaining)}")
 
-    dataset_id = add_kwargs.pop("dataset_id", None) or shared_kwargs.get("dataset_id")
+    # Keep dataset_id in add_kwargs so add() can resolve UUID-only remember requests.
+    # Previously this popped dataset_id for local bookkeeping, then called add()
+    # with dataset_name=None and no dataset_id, causing it to fall back to all
+    # writable datasets and crash on legacy NULL-named datasets.
+    dataset_id = add_kwargs.get("dataset_id") or shared_kwargs.get("dataset_id")
 
     # Ensure database is initialized (same as add() does internally).
     # Must run before get_default_user() which queries the DB.
