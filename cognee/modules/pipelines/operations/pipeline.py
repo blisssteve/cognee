@@ -1,4 +1,5 @@
 import asyncio
+import os
 from uuid import UUID
 from typing import Optional, Union
 
@@ -23,11 +24,45 @@ from cognee.modules.pipelines.layers.check_pipeline_run_qualification import (
 from cognee.modules.pipelines.models.PipelineRunInfo import (
     PipelineRunStarted,
 )
+from cognee.modules.pipelines.models.DataItemStatus import DataItemStatus
 from typing import Any
 
 logger = get_logger("cognee.pipeline")
 
 update_status_lock = asyncio.Lock()
+
+
+def _should_retry_errored_items() -> bool:
+    return os.getenv("COGNEE_RETRY_ERRORED_ITEMS", "false").lower() in ("true", "1", "yes")
+
+
+def _filter_incremental_data_to_process(data: list[Data], dataset: Dataset, pipeline_name: str):
+    """Return only non-terminal data items for implicit incremental dataset runs."""
+
+    retry_errored = _should_retry_errored_items()
+    pending = []
+    skipped_completed = 0
+    skipped_errored = 0
+    dataset_id = str(dataset.id)
+
+    for item in data:
+        status = (item.pipeline_status or {}).get(pipeline_name, {}).get(dataset_id)
+        if status == DataItemStatus.DATA_ITEM_PROCESSING_COMPLETED:
+            skipped_completed += 1
+            continue
+        if status == DataItemStatus.DATA_ITEM_PROCESSING_ERRORED and not retry_errored:
+            skipped_errored += 1
+            continue
+        pending.append(item)
+
+    return pending, skipped_completed, skipped_errored
+
+
+def _max_implicit_pipeline_items() -> int:
+    try:
+        return int(os.getenv("COGNEE_MAX_IMPLICIT_PIPELINE_ITEMS", "100"))
+    except ValueError:
+        return 100
 
 
 async def run_pipeline(
@@ -71,8 +106,37 @@ async def run_pipeline_per_dataset(
     incremental_loading=False,
     data_per_batch: int = 20,
 ):
+    implicit_dataset_run = data is None
     if not data:
         data = await get_dataset_data(dataset_id=dataset.id)
+
+    if implicit_dataset_run and incremental_loading:
+        data, skipped_completed, skipped_errored = _filter_incremental_data_to_process(
+            data, dataset, pipeline_name
+        )
+        logger.info(
+            "Implicit incremental pipeline %s for dataset %s: pending=%s skipped_completed=%s skipped_errored=%s",
+            pipeline_name,
+            dataset.id,
+            len(data),
+            skipped_completed,
+            skipped_errored,
+        )
+        if not data:
+            logger.info(
+                "Implicit incremental pipeline %s for dataset %s has no pending data; skipping run.",
+                pipeline_name,
+                dataset.id,
+            )
+            return
+
+        max_items = _max_implicit_pipeline_items()
+        if max_items > 0 and len(data) > max_items:
+            raise RuntimeError(
+                f"Refusing implicit incremental pipeline {pipeline_name} for dataset {dataset.id}: "
+                f"{len(data)} pending items exceeds COGNEE_MAX_IMPLICIT_PIPELINE_ITEMS={max_items}. "
+                "Run a targeted processor or raise the limit intentionally."
+            )
 
     process_pipeline_status = await check_pipeline_run_qualification(dataset, data, pipeline_name)
     if process_pipeline_status:

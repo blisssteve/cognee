@@ -6,7 +6,9 @@ within pipeline operations, supporting both incremental and regular processing m
 """
 
 import os
+from pathlib import Path
 from typing import Any, Dict, AsyncGenerator, Optional
+from urllib.parse import unquote, urlparse
 from sqlalchemy import select
 
 import cognee.modules.ingestion as ingestion
@@ -28,6 +30,48 @@ from cognee.modules.pipelines.operations.run_tasks_with_telemetry import run_tas
 from ..tasks.task import Task
 
 logger = get_logger("run_tasks_data_item")
+
+
+def _missing_local_file_reason(data_point: Data) -> Optional[str]:
+    """Return a skip reason when a Data row points to a missing local file.
+
+    Cognify can be retried long after a raw data file was removed manually. Without this
+    preflight, the chunking stage raises FileNotFoundError, the dataset run is logged as
+    a 422, and stale STARTED/INITIATED runs may be retried on restart. Treat missing
+    local files as a terminal per-item condition before any expensive LLM/embedding work.
+    """
+
+    raw_data_location = getattr(data_point, "raw_data_location", None)
+    if not raw_data_location or not isinstance(raw_data_location, str):
+        return None
+
+    if not raw_data_location.startswith("file://"):
+        return None
+
+    file_path = Path(unquote(urlparse(raw_data_location).path))
+    if file_path.exists():
+        return None
+
+    return f"Missing local raw data file: {file_path}"
+
+
+def _should_retry_errored_items() -> bool:
+    return os.getenv("COGNEE_RETRY_ERRORED_ITEMS", "false").lower() in ("true", "1", "yes")
+
+
+async def _set_data_item_pipeline_status(data_id, dataset_id, pipeline_name, status):
+    db_engine = get_relational_engine()
+    async with db_engine.get_async_session() as session:
+        data_point = (
+            await session.execute(select(Data).filter(Data.id == data_id))
+        ).scalar_one_or_none()
+        if not data_point:
+            return
+
+        status_for_pipeline = data_point.pipeline_status.setdefault(pipeline_name, {})
+        status_for_pipeline[str(dataset_id)] = status
+        await session.merge(data_point)
+        await session.commit()
 
 
 async def run_tasks_data_item_incremental(
@@ -88,15 +132,55 @@ async def run_tasks_data_item_incremental(
             await session.execute(select(Data).filter(Data.id == data_id))
         ).scalar_one_or_none()
         if data_point:
+            current_status = data_point.pipeline_status.get(pipeline_name, {}).get(str(dataset.id))
             if (
-                data_point.pipeline_status.get(pipeline_name, {}).get(str(dataset.id))
-                == DataItemStatus.DATA_ITEM_PROCESSING_COMPLETED
+                current_status == DataItemStatus.DATA_ITEM_PROCESSING_COMPLETED
             ):
                 yield {
                     "run_info": PipelineRunAlreadyCompleted(
                         pipeline_run_id=pipeline_run_id,
                         dataset_id=dataset.id,
                         dataset_name=dataset.name,
+                    ),
+                    "data_id": data_id,
+                }
+                return
+
+            if (
+                current_status == DataItemStatus.DATA_ITEM_PROCESSING_ERRORED
+                and not _should_retry_errored_items()
+            ):
+                yield {
+                    "run_info": PipelineRunAlreadyCompleted(
+                        pipeline_run_id=pipeline_run_id,
+                        dataset_id=dataset.id,
+                        dataset_name=dataset.name,
+                        payload="Data item previously errored; skipping automatic retry. "
+                        "Set COGNEE_RETRY_ERRORED_ITEMS=true or clear the item status to retry.",
+                    ),
+                    "data_id": data_id,
+                }
+                return
+
+            missing_file_reason = _missing_local_file_reason(data_point)
+            if missing_file_reason:
+                status_for_pipeline = data_point.pipeline_status.setdefault(pipeline_name, {})
+                status_for_pipeline[str(dataset.id)] = DataItemStatus.DATA_ITEM_PROCESSING_ERRORED
+                await session.merge(data_point)
+                await session.commit()
+                logger.error(
+                    "%s Marked data item %s as errored for dataset %s and skipped pipeline %s.",
+                    missing_file_reason,
+                    data_id,
+                    dataset.id,
+                    pipeline_name,
+                )
+                yield {
+                    "run_info": PipelineRunAlreadyCompleted(
+                        pipeline_run_id=pipeline_run_id,
+                        dataset_id=dataset.id,
+                        dataset_name=dataset.name,
+                        payload=missing_file_reason,
                     ),
                     "data_id": data_id,
                 }
@@ -138,6 +222,12 @@ async def run_tasks_data_item_incremental(
         }
 
     except Exception as error:
+        await _set_data_item_pipeline_status(
+            data_id,
+            dataset.id,
+            pipeline_name,
+            DataItemStatus.DATA_ITEM_PROCESSING_ERRORED,
+        )
         # Temporarily swallow error and try to process rest of documents first, then re-raise error at end of data ingestion pipeline
         logger.error(
             f"Exception caught while processing data: {error}.\n Data processing failed for data item: {data_item}."
