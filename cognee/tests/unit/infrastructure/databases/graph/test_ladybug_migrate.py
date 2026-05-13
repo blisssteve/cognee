@@ -9,6 +9,7 @@ import pytest
 
 from cognee.infrastructure.databases.graph.ladybug.ladybug_migrate import (
     ladybug_version_mapping,
+    needs_migration,
     run_migration_step,
     read_ladybug_storage_version,
 )
@@ -42,6 +43,15 @@ def test_read_ladybug_storage_version_unknown_code_raises(tmp_path):
     _write_catalog_kz(str(tmp_path), unknown)
     with pytest.raises(ValueError, match="Could not map version_code"):
         read_ladybug_storage_version(str(tmp_path))
+
+
+def test_needs_migration_treats_unknown_code_as_fresh_or_current(tmp_path):
+    # Runtime bootstrap should not attempt legacy migration for unknown storage
+    # codes; the original open failure should not be masked by version mapping.
+    unknown = max(ladybug_version_mapping.keys()) + 100
+    _write_catalog_kz(str(tmp_path), unknown)
+
+    assert needs_migration(str(tmp_path), "0.16.0") == (False, None)
 
 
 def test_run_migration_step_isolates_legacy_import_path(monkeypatch):

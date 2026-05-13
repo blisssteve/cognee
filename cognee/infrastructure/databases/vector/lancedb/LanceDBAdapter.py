@@ -423,6 +423,7 @@ class LanceDBAdapter(VectorDBInterface):
             schema = self.get_data_point_schema(type(data_point))
             return self._make_lance_datapoint_cls(schema, vector_size), schema
 
+
         # The prefetch of existing `belongs_to_set` values and the subsequent
         # merge_insert must run inside the same lock section. If a second
         # upsert ran between our read and our write, merge_insert's

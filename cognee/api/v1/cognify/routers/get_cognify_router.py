@@ -61,6 +61,11 @@ class CognifyPayloadDTO(InDTO):
         description="Number of chunks to process per task batch in Cognify (overrides default).",
         examples=[10, 20, 50, 100],
     )
+    data_per_batch: Optional[int] = Field(
+        default=None,
+        description="Maximum number of data items to process concurrently in Cognify. Defaults to COGNEE_DATA_PER_BATCH.",
+        examples=[1, 2, 4, 8],
+    )
 
 
 def get_cognify_router() -> APIRouter:
@@ -218,6 +223,7 @@ def get_cognify_router() -> APIRouter:
                 custom_prompt=custom_prompt,
                 chunk_size=payload.chunk_size,
                 chunks_per_batch=payload.chunks_per_batch,
+                data_per_batch=payload.data_per_batch,
             )
 
             # Persist schema and prompt to DatasetConfiguration for first dataset

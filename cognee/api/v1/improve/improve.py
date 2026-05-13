@@ -242,6 +242,11 @@ async def _bridge_sessions(
     from cognee.memify_pipelines.apply_feedback_weights import apply_feedback_weights_pipeline
 
     dataset_name = await _resolve_dataset_name(dataset, user)
+    # Preserve UUIDs for write-permission checks. Shared/non-owned datasets
+    # must be addressed by UUID; converting back to the name (for example
+    # "main_dataset") makes get_dataset_ids() look only at datasets owned by
+    # the agent user and silently drops the canonical shared dataset.
+    dataset_write_ref = dataset
 
     try:
         await apply_feedback_weights_pipeline(
@@ -264,7 +269,7 @@ async def _bridge_sessions(
         await persist_sessions_in_knowledge_graph_pipeline(
             user=user,
             session_ids=session_ids,
-            dataset=dataset_name,
+            dataset=dataset_write_ref,
             run_in_background=run_in_background,
         )
         logger.info("improve: session Q&A persisted from %d session(s)", len(session_ids))

@@ -1,10 +1,32 @@
 import asyncio
+import os
 
 from cognee.shared.logging_utils import get_logger
 from cognee.infrastructure.databases.vector import get_vector_engine
 from cognee.infrastructure.engine import DataPoint
 
 logger = get_logger("index_data_points")
+
+
+def _get_vector_index_concurrency() -> int:
+    """Return the max number of vector index batches to run at once.
+
+    Indexing a single data item can fan out into many per-type/per-field embedding
+    writes. Running every batch concurrently can overwhelm the shared Postgres/
+    pgvector pool and make asyncpg connections disappear mid-write. Keep the
+    default bounded, while allowing operators to opt into the old unlimited
+    behavior with ``COGNEE_VECTOR_INDEX_CONCURRENCY=0``.
+    """
+
+    raw_value = os.getenv("COGNEE_VECTOR_INDEX_CONCURRENCY", "4")
+    try:
+        return max(0, int(raw_value))
+    except ValueError:
+        logger.warning(
+            "Invalid COGNEE_VECTOR_INDEX_CONCURRENCY=%r; using default of 4.",
+            raw_value,
+        )
+        return 4
 
 
 async def index_data_points(data_points: list[DataPoint], vector_engine=None):
@@ -62,10 +84,25 @@ async def index_data_points(data_points: list[DataPoint], vector_engine=None):
         for i in range(0, len(points), batch_size)
     )
 
-    tasks = [
-        asyncio.create_task(vector_engine.index_data_points(type_name, field_name, batch_points))
-        for type_name, field_name, batch_points in batches
-    ]
+    batch_list = list(batches)
+    vector_index_concurrency = _get_vector_index_concurrency()
+
+    if vector_index_concurrency > 0:
+        semaphore = asyncio.Semaphore(vector_index_concurrency)
+
+        async def _index_batch(type_name, field_name, batch_points):
+            async with semaphore:
+                return await vector_engine.index_data_points(type_name, field_name, batch_points)
+
+        tasks = [
+            asyncio.create_task(_index_batch(type_name, field_name, batch_points))
+            for type_name, field_name, batch_points in batch_list
+        ]
+    else:
+        tasks = [
+            asyncio.create_task(vector_engine.index_data_points(type_name, field_name, batch_points))
+            for type_name, field_name, batch_points in batch_list
+        ]
 
     await asyncio.gather(*tasks)
 

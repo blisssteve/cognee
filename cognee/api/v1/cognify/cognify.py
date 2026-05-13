@@ -1,4 +1,5 @@
 import asyncio
+import os
 from pydantic import BaseModel
 from typing import Union, Optional
 from uuid import UUID
@@ -40,6 +41,17 @@ logger = get_logger("cognify")
 update_status_lock = asyncio.Lock()
 
 
+def _get_default_data_per_batch() -> int:
+    """Bound top-level data-item fan-out for resource-constrained deployments."""
+
+    raw_value = os.getenv("COGNEE_DATA_PER_BATCH", "4")
+    try:
+        return max(1, int(raw_value))
+    except ValueError:
+        logger.warning("Invalid COGNEE_DATA_PER_BATCH=%r; using default of 4.", raw_value)
+        return 4
+
+
 async def cognify(
     datasets: Union[str, list[str], list[UUID]] = None,
     user: User = None,
@@ -54,7 +66,7 @@ async def cognify(
     incremental_loading: bool = True,
     custom_prompt: Optional[str] = None,
     temporal_cognify: bool = False,
-    data_per_batch: int = 20,
+    data_per_batch: int = None,
     **kwargs,
 ):
     """
@@ -256,6 +268,9 @@ async def cognify(
         pipeline_executor_func = get_pipeline_executor(run_in_background=run_in_background)
 
         # Run the run_pipeline in the background or blocking based on executor
+        if data_per_batch is None:
+            data_per_batch = _get_default_data_per_batch()
+
         result = await pipeline_executor_func(
             pipeline=run_pipeline,
             tasks=tasks,

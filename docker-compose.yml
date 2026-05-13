@@ -49,6 +49,10 @@ services:
       - VECTOR_DB_KEY=
       - CACHE_HOST=redis
       - CACHE_PORT=6379
+      # Bound cognify fan-out and vector write fan-out to avoid pgvector/asyncpg
+      # connection resets and worker OOM cascades under large dataset loads.
+      - COGNEE_DATA_PER_BATCH=${COGNEE_DATA_PER_BATCH:-4}
+      - COGNEE_VECTOR_INDEX_CONCURRENCY=${COGNEE_VECTOR_INDEX_CONCURRENCY:-4}
       - GUNICORN_WORKERS=1
     extra_hosts:
       # Allows the container to reach your local machine using "host.docker.internal" instead of "localhost"
@@ -88,10 +92,15 @@ services:
     env_file:
       - .env
     environment:
-      # MCP specific overrides
       - TRANSPORT_MODE=http
       - MCP_LOG_LEVEL=INFO
       - PYTHONUNBUFFERED=1
+      # Use Docker service name so MCP can reach the cognee API on the shared network.
+      - API_URL=http://cognee:8000
+      - API_TOKEN=${COGNEE_API_TOKEN}
+      - LLM_API_KEY=${LLM_API_KEY}
+      - LLM_PROVIDER=${LLM_PROVIDER:-openai}
+      - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
