@@ -131,7 +131,14 @@ WORKSPACE_INTERNAL_TOOLS = {
     "create_dataset_json",
     "get_client_info_json",
 }
-EXPECTED_TOOLS = MEMORY_API_TOOLS | WORKSPACE_UI_ENTRY_TOOLS | WORKSPACE_INTERNAL_TOOLS
+LOCAL_COMPAT_TOOLS = {
+    "cognify",
+    "cognee_add_developer_rules",
+    "get_developer_rules",
+}
+EXPECTED_TOOLS = (
+    MEMORY_API_TOOLS | WORKSPACE_UI_ENTRY_TOOLS | WORKSPACE_INTERNAL_TOOLS | LOCAL_COMPAT_TOOLS
+)
 
 
 @pytest.mark.asyncio
