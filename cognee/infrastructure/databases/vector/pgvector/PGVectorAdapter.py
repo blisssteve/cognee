@@ -7,9 +7,8 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy import JSON, Column, Table, select, delete, MetaData, func, text
 from sqlalchemy import exc
 from sqlalchemy.exc import ProgrammingError
-from tenacity import retry, retry_if_exception, retry_if_exception_type, stop_after_attempt, wait_exponential
-from asyncpg import ConnectionDoesNotExistError, DeadlockDetectedError, DuplicateTableError, UniqueViolationError
-from asyncpg.exceptions import InterfaceError as AsyncpgInterfaceError
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from asyncpg import DeadlockDetectedError, DuplicateTableError, UniqueViolationError
 from sqlalchemy.engine import make_url
 
 from cognee.shared.logging_utils import get_logger
@@ -32,33 +31,6 @@ from .serialize_data import serialize_data
 
 logger = get_logger("PGVectorAdapter")
 QUERY_BATCH_SIZE = 1000
-
-def _is_retryable_connection_error(error: BaseException) -> bool:
-    """Return True for transient asyncpg connection drops wrapped by SQLAlchemy.
-
-    ``pool_pre_ping`` only validates a connection before checkout. It cannot save an
-    in-flight INSERT if Postgres, Docker networking, or the client process drops the
-    socket mid-operation. Retrying the short write transaction with a fresh session is
-    safe here because vector writes use ``ON CONFLICT DO NOTHING``.
-    """
-
-    candidates = [error, getattr(error, "orig", None)]
-    if candidates[-1] is not None:
-        candidates.append(getattr(candidates[-1], "__cause__", None))
-
-    if any(
-        isinstance(candidate, (ConnectionDoesNotExistError, AsyncpgInterfaceError))
-        for candidate in candidates
-    ):
-        return True
-
-    message = str(error).lower()
-    return (
-        "connectiondoesnotexisterror" in message
-        or "connection was closed in the middle of operation" in message
-        or "connection reset by peer" in message
-    )
-
 
 
 class IndexSchema(DataPoint):
@@ -226,7 +198,7 @@ class PGVectorAdapter(SQLAlchemyAdapter, VectorDBInterface):
                             )
 
     @retry(
-        retry=retry_if_exception_type(DeadlockDetectedError) | retry_if_exception(_is_retryable_connection_error),
+        retry=retry_if_exception_type(DeadlockDetectedError),
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=2, min=1, max=6),
     )
@@ -269,79 +241,71 @@ class PGVectorAdapter(SQLAlchemyAdapter, VectorDBInterface):
                 self.payload = payload
                 self.vector = vector
 
-        pgvector_data_points = []
-
-        for data_index, data_point in enumerate(data_points):
-            # Check to see if data should be updated or a new data item should be created
-            # data_point_db = (
-            #     await session.execute(
-            #         select(PGVectorDataPoint).filter(PGVectorDataPoint.id == data_point.id)
-            #     )
-            # ).scalar_one_or_none()
-
-            # If data point exists update it, if not create a new one
-            # if data_point_db:
-            #     data_point_db.id = data_point.id
-            #     data_point_db.vector = data_vectors[data_index]
-            #     data_point_db.payload = serialize_data(data_point.model_dump())
-            #     pgvector_data_points.append(data_point_db)
-            # else:
-            pgvector_data_points.append(
-                PGVectorDataPoint(
-                    id=data_point.id,
-                    vector=data_vectors[data_index],
-                    payload=serialize_data(data_point.model_dump()),
-                )
-            )
-
-        def to_dict(obj):
-            """Dump a mapped PGVectorDataPoint row to a plain column→value dict."""
-            return {
-                column.key: getattr(obj, column.key)
-                for column in inspect(obj).mapper.column_attrs
-            }
-
-        # Dedup by id within the batch — with ON CONFLICT DO UPDATE,
-        # Postgres raises "cannot affect row a second time" if the same
-        # id appears twice in one INSERT. The prior ON CONFLICT DO NOTHING
-        # path silently tolerated duplicates, so entity extraction may
-        # still emit same-UUID5 rows in one batch. Union the duplicates'
-        # belongs_to_set arrays before collapsing so a tag that only
-        # appears on one duplicate isn't dropped (mirrors the in-batch
-        # tag merge in Neo4jAdapter.add_nodes).
-        deduped_by_id: dict = {}
-        for dp in pgvector_data_points:
-            existing = deduped_by_id.get(dp.id)
-            if existing is None:
-                deduped_by_id[dp.id] = dp
-                continue
-            existing_payload = existing.payload or {}
-            incoming_payload = dp.payload or {}
-            existing_tags = existing_payload.get("belongs_to_set") or []
-            incoming_tags = incoming_payload.get("belongs_to_set") or []
-            if existing_tags or incoming_tags:
-                merged_tags = list(dict.fromkeys(list(existing_tags) + list(incoming_tags)))
-                # Keep the latest row as representative (refreshing any
-                # non-tag payload fields) and overwrite only the tag list.
-                dp.payload = {**incoming_payload, "belongs_to_set": merged_tags}
-            deduped_by_id[dp.id] = dp
-        pgvector_data_points = list(deduped_by_id.values())
-
-        point_dicts = [to_dict(data_point) for data_point in pgvector_data_points]
-
-        await self._upsert_pgvector_data_points(PGVectorDataPoint, collection_name, point_dicts)
-
-    @retry(
-        retry=retry_if_exception(_is_retryable_connection_error),
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=1, max=4),
-        reraise=True,
-    )
-    async def _upsert_pgvector_data_points(self, PGVectorDataPoint, collection_name, rows):
         async with self.get_async_session() as session:
-            for start_index in range(0, len(rows), QUERY_BATCH_SIZE):
-                row_batch = rows[start_index : start_index + QUERY_BATCH_SIZE]
-                insert_statement = insert(PGVectorDataPoint).values(row_batch)
+            pgvector_data_points = []
+
+            for data_index, data_point in enumerate(data_points):
+                # Check to see if data should be updated or a new data item should be created
+                # data_point_db = (
+                #     await session.execute(
+                #         select(PGVectorDataPoint).filter(PGVectorDataPoint.id == data_point.id)
+                #     )
+                # ).scalar_one_or_none()
+
+                # If data point exists update it, if not create a new one
+                # if data_point_db:
+                #     data_point_db.id = data_point.id
+                #     data_point_db.vector = data_vectors[data_index]
+                #     data_point_db.payload = serialize_data(data_point.model_dump())
+                #     pgvector_data_points.append(data_point_db)
+                # else:
+                pgvector_data_points.append(
+                    PGVectorDataPoint(
+                        id=data_point.id,
+                        vector=data_vectors[data_index],
+                        payload=serialize_data(data_point.model_dump()),
+                    )
+                )
+
+            def to_dict(obj):
+                """Dump a mapped PGVectorDataPoint row to a plain column→value dict."""
+                return {
+                    column.key: getattr(obj, column.key)
+                    for column in inspect(obj).mapper.column_attrs
+                }
+
+            # Dedup by id within the batch — with ON CONFLICT DO UPDATE,
+            # Postgres raises "cannot affect row a second time" if the same
+            # id appears twice in one INSERT. The prior ON CONFLICT DO NOTHING
+            # path silently tolerated duplicates, so entity extraction may
+            # still emit same-UUID5 rows in one batch. Union the duplicates'
+            # belongs_to_set arrays before collapsing so a tag that only
+            # appears on one duplicate isn't dropped (mirrors the in-batch
+            # tag merge in Neo4jAdapter.add_nodes).
+            deduped_by_id: dict = {}
+            for dp in pgvector_data_points:
+                existing = deduped_by_id.get(dp.id)
+                if existing is None:
+                    deduped_by_id[dp.id] = dp
+                    continue
+                existing_payload = existing.payload or {}
+                incoming_payload = dp.payload or {}
+                existing_tags = existing_payload.get("belongs_to_set") or []
+                incoming_tags = incoming_payload.get("belongs_to_set") or []
+                if existing_tags or incoming_tags:
+                    merged_tags = list(dict.fromkeys(list(existing_tags) + list(incoming_tags)))
+                    # Keep the latest row as representative (refreshing any
+                    # non-tag payload fields) and overwrite only the tag list.
+                    dp.payload = {**incoming_payload, "belongs_to_set": merged_tags}
+                deduped_by_id[dp.id] = dp
+            pgvector_data_points = list(deduped_by_id.values())
+
+            # session.add_all(pgvector_data_points)
+            point_dicts = [to_dict(data_point) for data_point in pgvector_data_points]
+
+            for start_index in range(0, len(point_dicts), QUERY_BATCH_SIZE):
+                point_batch = point_dicts[start_index : start_index + QUERY_BATCH_SIZE]
+                insert_statement = insert(PGVectorDataPoint).values(point_batch)
                 # On conflict, merge the `belongs_to_set` arrays so a DataPoint
                 # cognified into multiple datasets keeps every dataset tag. Take
                 # the incoming payload as the base (refreshing any other fields)
@@ -351,24 +315,23 @@ class PGVectorAdapter(SQLAlchemyAdapter, VectorDBInterface):
                 quoted_table = f'"{collection_name}"'
                 merged_payload_expr = text(
                     f"""
-                    jsonb_set(
-                        EXCLUDED.payload::jsonb,
-                        '{{belongs_to_set}}',
-                        (
-                            SELECT COALESCE(jsonb_agg(DISTINCT val), '[]'::jsonb)
-                            FROM jsonb_array_elements_text(
-                                COALESCE({quoted_table}.payload::jsonb->'belongs_to_set', '[]'::jsonb)
-                                || COALESCE(EXCLUDED.payload::jsonb->'belongs_to_set', '[]'::jsonb)
-                            ) AS val
-                        )
-                    )::json
-                    """
+                                jsonb_set(
+                                    EXCLUDED.payload::jsonb,
+                                    '{{belongs_to_set}}',
+                                    (
+                                        SELECT COALESCE(jsonb_agg(DISTINCT val), '[]'::jsonb)
+                                        FROM jsonb_array_elements_text(
+                                            COALESCE({quoted_table}.payload::jsonb->'belongs_to_set', '[]'::jsonb)
+                                            || COALESCE(EXCLUDED.payload::jsonb->'belongs_to_set', '[]'::jsonb)
+                                        ) AS val
+                                    )
+                                )::json
+                                """
                 )
                 insert_statement = insert_statement.on_conflict_do_update(
                     index_elements=["id"],
                     set_={"payload": merged_payload_expr},
                 )
-
                 await session.execute(insert_statement)
             await session.commit()
 

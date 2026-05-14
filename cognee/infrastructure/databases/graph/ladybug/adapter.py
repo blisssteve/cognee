@@ -2298,15 +2298,9 @@ class LadybugAdapter(GraphDBInterface):
                     except (json.JSONDecodeError, TypeError):
                         logger.warning(f"Failed to parse edge properties for {n_id}->{m_id}")
 
-                # Use the actual matched Ladybug edge endpoints, not endpoint
-                # IDs mirrored in the serialized properties. Some existing
-                # graphs contain stale source_node_id/target_node_id values in
-                # r.properties that no longer match the physical edge after
-                # relationship updates/retries. Returning those stale IDs makes
-                # CogneeGraph projection fail with "Edge references nonexistent
-                # nodes" because nodes_dict only contains the matched n/m
-                # endpoints. The database match is the source of truth here.
-                edges.append((n_id, m_id, r_type, edge_props))
+                source_id = edge_props.get("source_node_id", n_id)
+                target_id = edge_props.get("target_node_id", m_id)
+                edges.append((source_id, target_id, r_type, edge_props))
 
             retrieval_time = time.time() - start_time
             logger.info(
