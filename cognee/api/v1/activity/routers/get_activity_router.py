@@ -147,6 +147,7 @@ def get_activity_router() -> APIRouter:
         from cognee.modules.users.models.UserApiKey import UserApiKey
         from cognee.modules.data.models.Data import Data
         from cognee.modules.search.models.Query import Query
+        from cognee.modules.session_lifecycle.models import SessionRecord
         from sqlalchemy import select, func
         from datetime import datetime, timedelta, timezone
 
@@ -193,6 +194,22 @@ def get_activity_router() -> APIRouter:
             )
             search_result = await session.execute(search_q)
             for row in search_result:
+                if not row.user_id:
+                    continue
+                uid = str(row.user_id)
+                if uid not in last_active_map or (row.ts and row.ts > last_active_map[uid]):
+                    last_active_map[uid] = row.ts
+
+            # Get latest session activity per user. Agent memory clients often use
+            # /remember/entry and /recall, which update session_records but may not
+            # create Data or Query rows. Without this, active API-key agents show
+            # as NEVER_CONNECTED/INACTIVE on the Connections page.
+            session_activity_q = select(
+                SessionRecord.user_id,
+                func.max(SessionRecord.last_activity_at).label("ts"),
+            ).group_by(SessionRecord.user_id)
+            session_activity_result = await session.execute(session_activity_q)
+            for row in session_activity_result:
                 if not row.user_id:
                     continue
                 uid = str(row.user_id)

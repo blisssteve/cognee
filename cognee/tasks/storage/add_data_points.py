@@ -51,6 +51,8 @@ async def add_data_points(
         raise InvalidDataPointsInAddDataPointsError("data_points must be a list.")
     if not all(isinstance(dp, DataPoint) for dp in data_points):
         raise InvalidDataPointsInAddDataPointsError("data_points: each item must be a DataPoint.")
+    if not data_points:
+        return data_points
 
     nodes = []
     edges = []
@@ -95,20 +97,21 @@ async def add_data_points(
             ),
         )
 
-    if user and dataset and data_item:
+    data_item_id = getattr(data_item, "id", None)
+    if user and dataset and data_item_id:
         await upsert_nodes(
             nodes,
             tenant_id=user.tenant_id,
             user_id=user.id,
             dataset_id=dataset.id,
-            data_id=data_item.id,
+            data_id=data_item_id,
         )
         await upsert_edges(
             edges,
             tenant_id=user.tenant_id,
             user_id=user.id,
             dataset_id=dataset.id,
-            data_id=data_item.id,
+            data_id=data_item_id,
         )
 
     if use_hybrid:
@@ -129,13 +132,13 @@ async def add_data_points(
                 index_graph_edges(custom_edges, vector_engine=vector_engine),
             )
 
-        if user and dataset and data_item:
+        if user and dataset and data_item_id:
             await upsert_edges(
                 custom_edges,
                 tenant_id=user.tenant_id,
                 user_id=user.id,
                 dataset_id=dataset.id,
-                data_id=data_item.id,
+                data_id=data_item_id,
             )
 
         edges.extend(custom_edges)

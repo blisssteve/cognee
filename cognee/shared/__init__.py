@@ -3,4 +3,4 @@
 
 import dotenv
 
-dotenv.load_dotenv(override=True)
+dotenv.load_dotenv(override=False)

@@ -1,5 +1,3 @@
-"use server";
-
 import getLocalUser from "./getLocalUser";
 
 /**

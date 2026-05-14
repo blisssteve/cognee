@@ -241,7 +241,6 @@ async def _bridge_sessions(
     # Stage 1: apply feedback weights from session retrieval traces
     from cognee.memify_pipelines.apply_feedback_weights import apply_feedback_weights_pipeline
 
-    dataset_name = await _resolve_dataset_name(dataset, user)
     # Preserve UUIDs for write-permission checks. Shared/non-owned datasets
     # must be addressed by UUID; converting back to the name (for example
     # "main_dataset") makes get_dataset_ids() look only at datasets owned by
@@ -252,7 +251,7 @@ async def _bridge_sessions(
         await apply_feedback_weights_pipeline(
             user=user,
             session_ids=session_ids,
-            dataset=dataset_name,
+            dataset=dataset_write_ref,
             alpha=feedback_alpha,
             run_in_background=run_in_background,
         )
@@ -294,7 +293,11 @@ async def _persist_session_traces(
     that extracts per-step ``session_feedback`` from the cache and
     cognifies it into the ``agent_trace_feedbacks`` node-set.
     """
-    dataset_name = await _resolve_dataset_name(dataset, user)
+    # Preserve UUIDs for write-permission checks. Shared/non-owned datasets
+    # must be addressed by UUID; resolving the canonical dataset back to the
+    # duplicate-prone name (for example "main_dataset") can make permission
+    # lookup target an agent-owned duplicate instead of Steve's canonical row.
+    dataset_write_ref = dataset
 
     try:
         from cognee.memify_pipelines.persist_agent_trace_feedbacks_in_knowledge_graph import (
@@ -304,7 +307,7 @@ async def _persist_session_traces(
         await persist_agent_trace_feedbacks_in_knowledge_graph_pipeline(
             user=user,
             session_ids=session_ids,
-            dataset=dataset_name,
+            dataset=dataset_write_ref,
             node_set_name="agent_trace_feedbacks",
             raw_trace_content=False,
             last_n_steps=None,  # persist all stored steps on demand

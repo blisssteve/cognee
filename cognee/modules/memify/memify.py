@@ -1,5 +1,7 @@
 from typing import Union, Optional, List, Type, Any
 from uuid import UUID
+from importlib import import_module
+import json
 
 from cognee.shared.logging_utils import get_logger
 
@@ -20,6 +22,77 @@ from cognee.memify_pipelines.memify_default_tasks import (
 )
 
 logger = get_logger("memify")
+
+
+_MEMIFY_TASK_NAME_MAP = {
+    # Public improve/memify API task names for entity-description consolidation.
+    "get_entities_with_neighborhood": "cognee.memify_pipelines.consolidate_entity_descriptions.get_entities_with_neighborhood",
+    "generate_consolidated_entities": "cognee.memify_pipelines.consolidate_entity_descriptions.generate_consolidated_entities",
+    "add_data_points": "cognee.tasks.storage.add_data_points",
+}
+
+
+def _resolve_task_reference(task_reference: Union[Task, str]) -> Task:
+    """Resolve API-provided task names into Task instances.
+
+    The Python API accepts Task objects, while the HTTP DTO documents task lists
+    as strings. Support simple registered names plus fully-qualified function
+    paths so POST /api/v1/improve can run enrichment pipelines.
+    """
+    if isinstance(task_reference, Task):
+        return task_reference
+    if not isinstance(task_reference, str):
+        raise TypeError(
+            f"Memify task references must be Task objects or strings, got {type(task_reference).__name__}."
+        )
+
+    dotted_path = _MEMIFY_TASK_NAME_MAP.get(task_reference, task_reference)
+    module_path, _, attribute_name = dotted_path.rpartition(".")
+    if not module_path or not attribute_name:
+        raise ValueError(f"Unknown memify task reference: {task_reference!r}")
+
+    module = import_module(module_path)
+    executable = getattr(module, attribute_name)
+    return Task(executable)
+
+
+def _resolve_task_list(task_list: Union[List[Task], List[str]]) -> List[Task]:
+    return [_resolve_task_reference(task_reference) for task_reference in task_list]
+
+
+def _task_list_contains(task_list: List[Task], task_name: str) -> bool:
+    return any(getattr(task.executable, "__name__", "") == task_name for task in task_list)
+
+
+def _merge_node_name_into_data(data: Optional[Any], node_name: Optional[List[str]]) -> Any:
+    """Expose top-level improve/memify node_name to custom extraction tasks.
+
+    The standard memify path only uses node_name when no explicit data is passed.
+    Entity consolidation needs a JSON control payload (for example limit), so
+    merge the filter into that payload instead of letting it be ignored.
+    """
+    if not node_name:
+        return data
+
+    if isinstance(data, str):
+        stripped_data = data.strip()
+        if stripped_data:
+            try:
+                parsed_data: dict[str, Any] = json.loads(stripped_data)
+            except json.JSONDecodeError:
+                parsed_data = {"value": data}
+        else:
+            parsed_data = {}
+    elif isinstance(data, dict):
+        parsed_data = dict(data)
+    elif data is None:
+        parsed_data = {}
+    else:
+        return data
+
+    if "nodeName" not in parsed_data:
+        parsed_data["nodeName"] = node_name
+    return json.dumps(parsed_data)
 
 
 async def memify(
@@ -91,6 +164,13 @@ async def memify(
         extraction_tasks = get_default_memify_extraction_tasks()
     if not enrichment_tasks:
         enrichment_tasks = get_default_memify_enrichment_tasks()
+
+    # Resolve HTTP/API string task references after defaults are applied.
+    extraction_tasks = _resolve_task_list(extraction_tasks)
+    enrichment_tasks = _resolve_task_list(enrichment_tasks)
+
+    if _task_list_contains(extraction_tasks, "get_entities_with_neighborhood"):
+        data = _merge_node_name_into_data(data, node_name)
 
     await setup()
 

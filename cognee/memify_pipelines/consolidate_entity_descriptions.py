@@ -7,7 +7,9 @@ from typing import Any, Dict, List, Optional, Set
 
 import json
 from pydantic import BaseModel
+from sqlalchemy import bindparam, text
 from cognee.infrastructure.databases.graph import get_graph_engine
+from cognee.infrastructure.databases.relational import get_relational_engine
 from cognee.infrastructure.engine.models.DataPoint import DataPoint
 from cognee.infrastructure.llm.LLMGateway import LLMGateway
 from cognee.modules.pipelines.tasks.task import Task
@@ -24,8 +26,107 @@ class NodeDescription(BaseModel):
 
 
 # region get_entities_with_neighborhood helper functions
-async def get_all_entity_nodes(graph_engine):
-    """Retrieve all nodes of type Entity from the graph."""
+async def get_indexed_entity_nodes_by_name(
+    graph_engine,
+    node_name_values: List[str],
+    limit: Optional[int] = None,
+) -> List[tuple[str, Dict[str, Any]]]:
+    """Resolve entity node names through the Entity_name vector payload table.
+
+    Ladybug name scans over the Node table are expensive on the canonical graph.
+    The PGVector Entity_name table is PostgreSQL-backed and keyed by the same
+    datapoint/node UUIDs, so use it as the narrow name-to-id lookup, then fetch
+    the graph nodes by primary-key id.
+    """
+    if not node_name_values:
+        return []
+
+    max_rows = limit if limit is not None and limit > 0 else 100
+    relational_engine = get_relational_engine()
+    statement = text(
+        'SELECT id FROM "Entity_name" '
+        "WHERE lower(payload::jsonb ->> 'text') IN :node_names "
+        "LIMIT :limit"
+    ).bindparams(bindparam("node_names", expanding=True))
+
+    async with relational_engine.get_async_session() as session:
+        result = await session.execute(
+            statement,
+            {
+                "node_names": tuple({name.lower() for name in node_name_values}),
+                "limit": max_rows,
+            },
+        )
+        node_ids = [str(row[0]) for row in result.fetchall()]
+
+    if not node_ids:
+        return []
+
+    if graph_engine is None:
+        graph_engine = await get_graph_engine()
+    nodes = await graph_engine.get_nodes(node_ids)
+    return [(str(node["id"]), node) for node in nodes if node.get("type") == "Entity"]
+
+
+async def get_all_entity_nodes(
+    graph_engine,
+    limit: Optional[int] = None,
+    node_names: Optional[List[str]] = None,
+):
+    """Retrieve Entity nodes, optionally bounded and filtered by node name.
+
+    ``node_names`` uses exact matching with common case variants so API callers can
+    target a small area of the graph with payloads such as
+    ``{"nodeName":["steve"],"limit":100}`` instead of scanning every entity.
+    """
+    raw_node_names = [str(name).strip() for name in (node_names or []) if name and str(name).strip()]
+    node_name_values = sorted(
+        {
+            variant
+            for name in raw_node_names
+            for variant in {name, name.lower(), name.title(), name.upper()}
+        }
+    )
+
+    if node_name_values:
+        return await get_indexed_entity_nodes_by_name(
+            graph_engine,
+            node_name_values=node_name_values,
+            limit=limit,
+        )
+
+    if graph_engine is None:
+        graph_engine = await get_graph_engine()
+
+    if limit is not None and limit > 0:
+        nodes_query = """
+        MATCH (n:Node)
+        WHERE n.type IN $types
+        RETURN n.id, {
+            id: n.id,
+            name: n.name,
+            type: n.type,
+            properties: n.properties
+        }
+        LIMIT $limit
+        """
+        raw_nodes = await graph_engine.query(nodes_query, {"types": ["Entity"], "limit": limit})
+        formatted_nodes = []
+        for n in raw_nodes:
+            if not n or not n[0]:
+                continue
+            node_id = str(n[0])
+            props = n[1]
+            if props.get("properties"):
+                try:
+                    additional_props = json.loads(props["properties"])
+                    props.update(additional_props)
+                    del props["properties"]
+                except json.JSONDecodeError:
+                    logging.warning("Failed to parse properties JSON for node %s", node_id)
+            formatted_nodes.append((node_id, props))
+        return formatted_nodes
+
     nodes, _ = await graph_engine.get_filtered_graph_data([{"type": ["Entity"]}])
     return nodes
 
@@ -114,9 +215,47 @@ def format_neighbors(
 
 
 async def get_entities_with_neighborhood(args) -> List[Dict[str, Any]]:
-    """Iterate through all Entity nodes and fetch their edges and neighbor nodes."""
-    graph_engine = await get_graph_engine()
-    entity_nodes = await get_all_entity_nodes(graph_engine)
+    """Iterate through Entity nodes and fetch their edges and neighbor nodes.
+
+    When called through the HTTP improve API, ``args`` may be a JSON string or
+    dict containing ``limit``. This makes API-triggered smoke runs bounded while
+    preserving the Python pipeline's default all-entity behavior.
+    """
+    limit = None
+    node_names = None
+    if isinstance(args, list) and len(args) == 1 and isinstance(args[0], (str, dict)):
+        args = args[0]
+
+    if isinstance(args, str):
+        try:
+            parsed_args = json.loads(args)
+        except json.JSONDecodeError:
+            parsed_args = {}
+    elif isinstance(args, dict):
+        parsed_args = args
+    else:
+        parsed_args = {}
+
+    if parsed_args.get("limit") is not None:
+        limit = int(parsed_args["limit"])
+
+    raw_node_names = parsed_args.get("nodeName", parsed_args.get("node_name"))
+    if isinstance(raw_node_names, str):
+        node_names = [raw_node_names]
+    elif isinstance(raw_node_names, list):
+        node_names = raw_node_names
+
+    graph_engine = None
+    if node_names:
+        entity_nodes = await get_all_entity_nodes(None, limit=limit, node_names=node_names)
+    else:
+        graph_engine = await get_graph_engine()
+        entity_nodes = await get_all_entity_nodes(graph_engine, limit=limit, node_names=node_names)
+
+    if not entity_nodes:
+        return []
+    if graph_engine is None:
+        graph_engine = await get_graph_engine()
 
     get_entity_neighborhood_tasks = (
         get_entity_neighborhood(node_id, props, graph_engine) for node_id, props in entity_nodes

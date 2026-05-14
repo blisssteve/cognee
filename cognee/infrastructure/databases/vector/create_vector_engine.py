@@ -153,11 +153,20 @@ def _create_vector_engine(
     if vector_db_provider in supported_databases:
         adapter = supported_databases[vector_db_provider]
 
+        # Community hybrid adapters (for example FalkorDB) may expect Redis-style
+        # connection kwargs even when invoked through the vector factory. Keep the
+        # generic url/api_key arguments for existing adapters, but also pass the
+        # graph_* aliases FalkorDBAdapter accepts so legacy falkor_vector_local
+        # dataset rows can authenticate during startup migrations.
         return adapter(
             url=vector_db_url,
             api_key=vector_db_key,
             embedding_engine=embedding_engine,
             database_name=vector_db_name,
+            graph_database_url=vector_db_url,
+            graph_database_port=vector_db_port or None,
+            graph_database_username=vector_db_username or None,
+            graph_database_password=vector_db_password or vector_db_key or None,
         )
 
     if vector_db_provider.lower() == "pgvector":

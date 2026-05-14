@@ -61,6 +61,7 @@ dependencies = [
     "cbor2>=5.8.0",
     "langdetect>=1.0.9",
     "datamodel-code-generator>=0.54.0",
+    "cognee-community-hybrid-adapter-falkor>=0.3.0 ; python_full_version >= '3.11' and python_full_version < '3.14'",
 ]
 
 [project.optional-dependencies]

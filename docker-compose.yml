@@ -49,6 +49,12 @@ services:
       - VECTOR_DB_KEY=
       - CACHE_HOST=redis
       - CACHE_PORT=6379
+      # Enable cross-process/multi-task serialisation for Ladybug writes.
+      # This avoids concurrent Ladybug connection use that can corrupt the
+      # on-disk WAL. (Performance impact is lower write throughput.)
+      - SHARED_LADYBUG_LOCK=true
+      # Keep concurrent write fan-out conservative while this is stabilizing.
+      - KUZU_NUM_THREADS=1
       # Bound cognify fan-out and vector write fan-out to avoid pgvector/asyncpg
       # connection resets and worker OOM cascades under large dataset loads.
       - COGNEE_DATA_PER_BATCH=${COGNEE_DATA_PER_BATCH:-4}
@@ -134,8 +140,8 @@ services:
     networks:
       - cognee-network
 
-  # ── Neo4j: disabled, replaced by FalkorDB ──
-  # Uncomment to run Neo4j alongside FalkorDB for migration reference.
+  # ── Neo4j: disabled; Ladybug + pgvector are the active Cognee backends ──
+  # Uncomment to run Neo4j alongside Ladybug for migration reference.
   # neo4j:
   #   image: neo4j:5.26  # Pinned to 5.x; compatible with neo4j Python driver >=5.28,<6
   #   container_name: neo4j
@@ -227,7 +233,7 @@ services:
     networks:
       - cognee-network
 
-  # Redis moved to port 6380 to avoid conflict with FalkorDB on 6379
+  # Redis publishes host port 6380 to avoid conflicts with host Redis on 6379.
   redis:
     image: redis:7-alpine
     container_name: redis
@@ -251,51 +257,6 @@ services:
     networks:
       - cognee-network
 
-  # ── FalkorDB: optional PoC/sidecar only; Ladybug + pgvector are the active Cognee backends ──
-  falkordb:
-    profiles:
-      - falkor
-    image: falkordb/falkordb-server:latest
-    container_name: falkordb-server
-    restart: unless-stopped
-    ports:
-      - "6379:6379"   # FalkorDB server (also used for vector queries)
-      - "3004:3000"   # FalkorDB browser UI (3000 conflicts with frontend)
-    environment:
-      - REDIS_ARGS=--requirepass ${FALKORDB_PASSWORD:-falkordb} --appendonly yes
-      - FALKORDB_ARGS=THREAD_COUNT 8 TIMEOUT_MAX 30000
-    volumes:
-      - falkordb_data:/data
-    networks:
-      - cognee-network
-    healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${FALKORDB_PASSWORD:-falkordb}", "ping"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-
-  # FalkorDB MCP Server - optional PoC/sidecar only
-  falkordb-mcp:
-    profiles:
-      - falkor
-    image: falkordb/mcpserver:latest
-    container_name: falkordb-mcp
-    restart: unless-stopped
-    ports:
-      - "3001:3000"
-    environment:
-      - FALKORDB_HOST=falkordb
-      - FALKORDB_PORT=6379
-      - FALKORDB_PASSWORD=${FALKORDB_PASSWORD:-falkordb}
-      - MCP_API_KEY=${FALKORDB_MCP_API_KEY:-}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    depends_on:
-      falkordb:
-        condition: service_healthy
-    networks:
-      - cognee-network
-
 networks:
   cognee-network:
     name: cognee-network
@@ -305,5 +266,4 @@ volumes:
   postgres_data:
   redis_data:
   neo4j_data:
-  falkordb_data:
   ladybug_data:

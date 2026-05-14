@@ -9,7 +9,7 @@ dependencies = [
     # For local cognee repo usage remove comment below and add absolute path to cognee. Then run `uv sync --reinstall` in the mcp folder on local cognee changes.
     #"cognee[postgres-binary,codegraph,gemini,huggingface,neo4j] @ file:/Users/igorilic/Desktop/cognee",
     # Note: 'docs' extra excluded - incompatible with Python 3.12 (unstructured/numba issue)
-    "cognee[postgres-binary,codegraph,neo4j,baml]>=1.0.0,<2.0.0",
+    "cognee[postgres-binary,codegraph,neo4j,baml,monitoring]>=1.0.0,<2.0.0",
     "fastmcp>=2.10.0,<3.0.0",
     "mcp>=1.12.0,<2.0.0",
     "uv>=0.6.3,<1.0.0",

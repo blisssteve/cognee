@@ -1,4 +1,5 @@
 from typing import List
+from uuid import UUID
 
 from cognee import memify
 from cognee.context_global_variables import (
@@ -19,7 +20,7 @@ logger = get_logger("apply_feedback_weights_pipeline")
 async def apply_feedback_weights_pipeline(
     user: User,
     session_ids: List[str],
-    dataset: str = "main_dataset",
+    dataset: str | UUID = "main_dataset",
     alpha: float = 0.1,
     batch_size: int = 100,
     run_in_background: bool = False,
@@ -45,9 +46,10 @@ async def apply_feedback_weights_pipeline(
 
     await set_session_user_context_variable(user)
 
+    datasets = [dataset] if isinstance(dataset, UUID) else [dataset]
     dataset_to_write = await get_authorized_existing_datasets(
         user=user,
-        datasets=[dataset],
+        datasets=datasets,
         permission_type="write",
     )
     if not dataset_to_write:
