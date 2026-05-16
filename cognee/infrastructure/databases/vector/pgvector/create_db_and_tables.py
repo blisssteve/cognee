@@ -45,7 +45,13 @@ async def create_pg_database(vector_config):
         connection = await maintenance_engine.connect()
         try:
             connection = await connection.execution_options(isolation_level="AUTOCOMMIT")
-            await connection.execute(text(f'CREATE DATABASE "{vector_config["vector_db_name"]}";'))
+            database_name = vector_config["vector_db_name"]
+            database_exists = await connection.execute(
+                text("SELECT 1 FROM pg_database WHERE datname = :database_name"),
+                {"database_name": database_name},
+            )
+            if database_exists.scalar() is None:
+                await connection.execute(text(f'CREATE DATABASE "{database_name}";'))
         finally:
             await connection.close()
     finally:

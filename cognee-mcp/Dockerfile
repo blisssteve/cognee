@@ -44,6 +44,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Then, add the rest of the project source code and install it
 # Installing separately from its dependencies allows layer caching
 COPY ./cognee-mcp /app
+# Include shared database worker helpers used by upstream Kuzu/Ladybug subprocess mode.
+COPY ./cognee_db_workers /app/cognee_db_workers
 # Drop in the workspace bundle built by the node stage. Order matters: the
 # COPY above brings in `cognee-mcp/src/app_bundles/` (empty in CI/clean clones
 # because the bundle is gitignored, or stale on a developer's machine), and
