@@ -1,16 +1,95 @@
+# Build outputs / package artifacts
 bin
 dist
+*.egg-info
+.eggs
+build
+
+# Large source areas not required by Dockerfile COPYs
 docs
 evals
 tests
 tools
 assets
 notebooks
+examples
+veterinary
 cognee-frontend
+opencode-cognee
+gemini-cognee
+cognee-starter-kit
+working_dir_error_replication
 
-examples/python/.dlt
-.venv
+# VCS / editor / local agent state
+.git
 .github
-
+.gitignore
 .idea
 .vscode
+.codex
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+
+# Python / JS dependency caches
+.venv
+**/.venv
+cognee-mcp/.venv
+venv
+**/venv
+node_modules
+**/node_modules
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+**/.pytest_cache
+.ruff_cache
+**/.ruff_cache
+.mypy_cache
+**/.mypy_cache
+.pyright
+.cache
+
+# Runtime data, logs, backups, and local scratch files
+backups
+ladybug_repair_backups
+tmp_ladybug_open_test_*
+log-analysis
+logs
+*.log
+data
+secrets
+.cognee_system
+**/.cognee_system
+cognee/.cognee_system
+cognee/.data_storage
+cognee/tests
+cognee-mcp/tests
+cognee/**/__pycache__
+
+# Local operational scripts/scratch that are bind-mounted or run from host, not image-built
+patches
+pipelines
+plugins
+scripts
+
+# Local migration/audit outputs
+migration-plan-*.md
+migration-preflight-*.md
+bigquery_schema_inventory.md
+stuck_cognify_data_ids.json
+stuck_pipeline_runs.csv
+unbridged_sessions_audit*.tsv
+
+# Local env files and backups; compose injects env at runtime
+.env
+.env.*
+*.bak
+*.backup
+
+# Required build inputs remain included by default:
+# README.md, pyproject.toml, uv.lock, entrypoint.sh, alembic/, cognee/,
+# distributed/, cognee_db_workers/, kuzu/, and cognee-mcp/.
+# Avoid broad negation rules here; they can accidentally re-include nested
+# node_modules, __pycache__, logs, or runtime data after earlier exclusions.
