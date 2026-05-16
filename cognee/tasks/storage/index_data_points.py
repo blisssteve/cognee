@@ -32,11 +32,10 @@ def _get_vector_index_concurrency() -> int:
 async def index_data_points(data_points: list[DataPoint], vector_engine=None):
     """Index data points in the vector engine by creating embeddings for specified fields.
 
-    Process:
-    1. Groups data points into a nested dict: {type_name: {field_name: [points]}}
-    2. Creates vector indexes for each (type, field) combination on first encounter
-    3. Batches points per (type, field) and creates async indexing tasks
-    4. Executes all indexing tasks in parallel for efficient embedding generation
+    Each data point is grouped by type/field, split into embedding-engine-sized
+    batches, then indexed concurrently. Concurrency is bounded by
+    ``COGNEE_VECTOR_INDEX_CONCURRENCY`` (default 4). Set it to 0 to opt into the
+    old unbounded task fan-out behavior.
 
     Args:
         data_points: List of DataPoint objects to index. Each DataPoint's metadata must
@@ -76,15 +75,13 @@ async def index_data_points(data_points: list[DataPoint], vector_engine=None):
             data_points_by_type[type_name][field_name].append(indexed_data_point)
 
     batch_size = vector_engine.embedding_engine.get_batch_size()
-
-    batches = (
+    batches = [
         (type_name, field_name, points[i : i + batch_size])
         for type_name, fields in data_points_by_type.items()
         for field_name, points in fields.items()
         for i in range(0, len(points), batch_size)
-    )
+    ]
 
-    batch_list = list(batches)
     vector_index_concurrency = _get_vector_index_concurrency()
 
     if vector_index_concurrency > 0:
@@ -96,12 +93,12 @@ async def index_data_points(data_points: list[DataPoint], vector_engine=None):
 
         tasks = [
             asyncio.create_task(_index_batch(type_name, field_name, batch_points))
-            for type_name, field_name, batch_points in batch_list
+            for type_name, field_name, batch_points in batches
         ]
     else:
         tasks = [
             asyncio.create_task(vector_engine.index_data_points(type_name, field_name, batch_points))
-            for type_name, field_name, batch_points in batch_list
+            for type_name, field_name, batch_points in batches
         ]
 
     await asyncio.gather(*tasks)

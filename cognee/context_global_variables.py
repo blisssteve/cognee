@@ -93,7 +93,7 @@ def backend_access_control_enabled():
 
 
 VECTOR_DBS_WITH_MULTI_USER_SUPPORT = ["lancedb", "pgvector", "falkor"]
-GRAPH_DBS_WITH_MULTI_USER_SUPPORT = ["ladybug", "kuzu", "falkor"]
+GRAPH_DBS_WITH_MULTI_USER_SUPPORT = ["ladybug", "kuzu", "falkor", "postgres"]
 
 
 def is_multi_user_support_possible():
@@ -178,6 +178,9 @@ class DatabaseContextManager:
             ),
             "graph_database_password": dataset_database.graph_database_connection_info.get(
                 "graph_database_password", ""
+            ),
+            "graph_database_host": dataset_database.graph_database_connection_info.get(
+                "graph_database_host", ""
             ),
             "graph_dataset_database_handler": "",
             "graph_database_port": dataset_database.graph_database_connection_info.get(

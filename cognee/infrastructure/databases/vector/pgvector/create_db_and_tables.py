@@ -46,11 +46,11 @@ async def create_pg_database(vector_config):
         try:
             connection = await connection.execution_options(isolation_level="AUTOCOMMIT")
             database_name = vector_config["vector_db_name"]
-            database_exists = await connection.execute(
-                text("SELECT 1 FROM pg_database WHERE datname = :database_name"),
-                {"database_name": database_name},
+            result = await connection.execute(
+                text("SELECT 1 FROM pg_database WHERE datname = :db"),
+                {"db": database_name},
             )
-            if database_exists.scalar() is None:
+            if not result.scalar():
                 await connection.execute(text(f'CREATE DATABASE "{database_name}";'))
         finally:
             await connection.close()
@@ -97,7 +97,7 @@ async def delete_pg_database(dataset_database: DatasetDatabase):
                 {"db": dataset_database.vector_database_name},
             )
             await connection.execute(
-                text(f'DROP DATABASE "{dataset_database.vector_database_name}";')
+                text(f'DROP DATABASE IF EXISTS "{dataset_database.vector_database_name}";')
             )
         finally:
             await connection.close()
