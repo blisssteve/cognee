@@ -533,7 +533,7 @@ async def remember(
         list[DataItem],
         "MemoryEntry",
     ],
-    dataset_name: str = "main_dataset",
+    dataset_name: Optional[str] = "main_dataset",
     *,
     session_id: Optional[str] = None,
     chunk_size: Optional[int] = None,
@@ -612,9 +612,12 @@ async def remember(
     data_size = _estimate_data_size(data)
     item_count = len(data) if isinstance(data, list) else 1
     mode = "session" if session_id else "permanent"
+    dataset_id = kwargs.get("dataset_id")
+    dataset_label = dataset_name or (str(dataset_id) if dataset_id else "")
 
     with new_span("cognee.api.remember") as span:
-        span.set_attribute(COGNEE_DATASET_NAME, dataset_name)
+        if dataset_label:
+            span.set_attribute(COGNEE_DATASET_NAME, dataset_label)
         span.set_attribute(COGNEE_OPERATION_MODE, mode)
         span.set_attribute(COGNEE_DATA_SIZE_BYTES, data_size)
         span.set_attribute(COGNEE_DATA_ITEM_COUNT, item_count)
@@ -626,7 +629,7 @@ async def remember(
             kwargs.get("user", "sdk"),
             additional_properties={
                 "mode": mode,
-                "dataset_name": dataset_name,
+                "dataset_name": dataset_label,
                 "data_size_bytes": data_size,
                 "item_count": item_count,
                 "session_id": session_id or "",
@@ -710,6 +713,7 @@ async def _remember_inner(
     # with dataset_name=None and no dataset_id, causing it to fall back to all
     # writable datasets and crash on legacy NULL-named datasets.
     dataset_id = add_kwargs.get("dataset_id") or shared_kwargs.get("dataset_id")
+    dataset_ref = dataset_id if dataset_id is not None else dataset_name
 
     # Ensure database is initialized (same as add() does internally).
     # Must run before get_default_user() which queries the DB.
@@ -731,6 +735,7 @@ async def _remember_inner(
         result = RememberResult(
             status="session_stored",
             dataset_name=dataset_name,
+            dataset_id=str(dataset_id) if dataset_id else None,
             session_ids=[session_id],
         )
         result.elapsed_seconds = time.monotonic() - result._started_at
@@ -741,10 +746,14 @@ async def _remember_inner(
 
             async def _session_improve():
                 try:
+                    # Don't pass the detached User ORM object captured from
+                    # the caller's session context — it causes
+                    # DetachedInstanceError when improve() downstream accesses
+                    # lazy-loaded relationships (user.tenants, user.roles).
+                    # Let improve() fetch a fresh session-bound user instead.
                     await improve(
-                        dataset=dataset_name,
+                        dataset=dataset_ref,
                         session_ids=[session_id],
-                        user=user,
                     )
                     logger.info("remember: session '%s' bridged to permanent graph", session_id)
                 except Exception as exc:
@@ -759,6 +768,7 @@ async def _remember_inner(
         # Create dataset if it doesn't exist
         user, dataset_id = await resolve_authorized_user_datasets(dataset_name, user)
         dataset_id = dataset_id[0].id if dataset_id else None
+        dataset_ref = dataset_id if dataset_id is not None else dataset_name
     result = RememberResult(
         status="running",
         dataset_name=dataset_name,
@@ -792,8 +802,10 @@ async def _remember_inner(
         if self_improvement:
             from cognee.api.v1.improve import improve
 
-            logger.info("remember: running self-improvement on dataset '%s'", dataset_name)
-            improve_kwargs = {"dataset": dataset_name, "user": user}
+            logger.info("remember: running self-improvement on dataset '%s'", dataset_ref)
+            # Omit detached User to avoid DetachedInstanceError in
+            # background task context — improve() fetches a fresh user.
+            improve_kwargs = {"dataset": dataset_ref}
             if session_ids:
                 improve_kwargs["session_ids"] = session_ids
             await improve(**improve_kwargs)

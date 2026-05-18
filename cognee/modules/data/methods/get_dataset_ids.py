@@ -5,7 +5,7 @@ from cognee.modules.data.exceptions import DatasetTypeError
 from cognee.modules.data.methods import get_datasets
 
 
-async def get_dataset_ids(datasets: Union[list[str], list[UUID]], user):
+async def get_dataset_ids(datasets: list[Union[str, UUID, None]], user):
     """
     Function returns dataset IDs necessary based on provided input.
     It transforms raw strings into real dataset_ids with keeping write permissions in mind.
@@ -18,6 +18,10 @@ async def get_dataset_ids(datasets: Union[list[str], list[UUID]], user):
     Returns: a list of write access dataset_ids if they exist
 
     """
+    datasets = [dataset for dataset in datasets if dataset not in (None, "")]
+    if not datasets:
+        return []
+
     if all(isinstance(dataset, UUID) for dataset in datasets):
         # Return list of dataset UUIDs
         dataset_ids = datasets

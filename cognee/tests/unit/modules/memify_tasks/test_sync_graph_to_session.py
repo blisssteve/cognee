@@ -469,6 +469,7 @@ async def test_remember_passes_session_ids_to_improve():
             "resolve_authorized_user_datasets",
             AsyncMock(return_value=(mock_user, "")),
         ),
+        patch("cognee.modules.engine.operations.setup.setup", AsyncMock()),
     ):
         from cognee.api.v1.remember.remember import remember
 
@@ -482,6 +483,90 @@ async def test_remember_passes_session_ids_to_improve():
     assert len(improve_calls) == 1
     assert improve_calls[0]["session_ids"] == ["s1", "s2"]
     assert improve_calls[0]["dataset"] == "test_ds"
+
+
+@pytest.mark.asyncio
+async def test_remember_dataset_id_only_passes_dataset_id_to_session_improve():
+    """DatasetId-only session remember must not call improve(dataset=None)."""
+    improve_calls = []
+    dataset_id = UUID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+
+    async def mock_improve(**kwargs):
+        improve_calls.append(kwargs)
+
+    mock_user = MagicMock()
+    mock_user.id = "u1"
+
+    mock_sm = MagicMock()
+    mock_sm.is_available = True
+    mock_sm.add_qa = AsyncMock()
+
+    with (
+        patch.object(_pkg_improve, "improve", mock_improve),
+        patch(
+            "cognee.modules.users.methods.get_default_user",
+            AsyncMock(return_value=mock_user),
+        ),
+        patch.object(
+            _mod_sm,
+            "get_session_manager",
+            return_value=mock_sm,
+        ),
+        patch("cognee.modules.engine.operations.setup.setup", AsyncMock()),
+    ):
+        from cognee.api.v1.remember.remember import remember
+
+        result = await remember(
+            "test data",
+            dataset_name=None,
+            dataset_id=dataset_id,
+            session_id="s1",
+            self_improvement=True,
+        )
+        await result._task
+
+    assert len(improve_calls) == 1
+    assert improve_calls[0]["session_ids"] == ["s1"]
+    assert improve_calls[0]["dataset"] == dataset_id
+    assert "user" not in improve_calls[0]
+
+
+@pytest.mark.asyncio
+async def test_remember_dataset_id_only_passes_dataset_id_to_permanent_improve():
+    """DatasetId-only permanent remember must not call improve(dataset=None)."""
+    improve_calls = []
+    dataset_id = UUID("bbbbbbbb-cccc-dddd-eeee-ffffffffffff")
+
+    async def mock_improve(**kwargs):
+        improve_calls.append(kwargs)
+
+    mock_user = MagicMock()
+    mock_user.id = "u1"
+
+    with (
+        patch("cognee.api.v1.add.add", AsyncMock()),
+        patch("cognee.api.v1.cognify.cognify", AsyncMock(return_value={"status": "ok"})),
+        patch.object(_pkg_improve, "improve", mock_improve),
+        patch(
+            "cognee.modules.users.methods.get_default_user",
+            AsyncMock(return_value=mock_user),
+        ),
+        patch("cognee.modules.engine.operations.setup.setup", AsyncMock()),
+    ):
+        from cognee.api.v1.remember.remember import remember
+
+        await remember(
+            "test data",
+            dataset_name=None,
+            dataset_id=dataset_id,
+            self_improvement=True,
+            session_ids=["s1", "s2"],
+        )
+
+    assert len(improve_calls) == 1
+    assert improve_calls[0]["session_ids"] == ["s1", "s2"]
+    assert improve_calls[0]["dataset"] == dataset_id
+    assert "user" not in improve_calls[0]
 
 
 @pytest.mark.asyncio
