@@ -75,14 +75,14 @@ async def index_data_points(data_points: list[DataPoint], vector_engine=None):
             data_points_by_type[type_name][field_name].append(indexed_data_point)
 
     batch_size = vector_engine.embedding_engine.get_batch_size()
+    vector_index_concurrency = _get_vector_index_concurrency()
+
     batches = [
         (type_name, field_name, points[i : i + batch_size])
         for type_name, fields in data_points_by_type.items()
         for field_name, points in fields.items()
         for i in range(0, len(points), batch_size)
     ]
-
-    vector_index_concurrency = _get_vector_index_concurrency()
 
     if vector_index_concurrency > 0:
         semaphore = asyncio.Semaphore(vector_index_concurrency)
