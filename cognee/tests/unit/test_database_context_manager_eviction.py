@@ -1,5 +1,5 @@
 import importlib
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -40,6 +40,7 @@ async def test_context_exit_evicts_graph_engine_without_forcing_proxy_close(monk
     monkeypatch.setattr(graph_engine_module, "is_graph_engine_cached", is_graph_engine_cached)
 
     queue = Mock()
+    queue.release_slot_for = AsyncMock()
     monkeypatch.setattr(dataset_queue_module, "dataset_queue", lambda: queue)
 
     dataset_id = uuid4()
@@ -50,7 +51,7 @@ async def test_context_exit_evicts_graph_engine_without_forcing_proxy_close(monk
     is_graph_engine_cached.assert_called_once_with(**graph_cfg)
     evict_graph_engine.assert_called_once_with(**graph_cfg)
     create_graph_engine.assert_not_called()
-    queue.release_slot_for.assert_called_once_with(dataset_id)
+    queue.release_slot_for.assert_awaited_once_with(dataset_id)
 
 
 @pytest.mark.asyncio
@@ -86,6 +87,7 @@ async def test_context_exit_evicts_vector_engine_without_forcing_proxy_close(mon
     monkeypatch.setattr(vector_engine_module, "is_vector_engine_cached", is_vector_engine_cached)
 
     queue = Mock()
+    queue.release_slot_for = AsyncMock()
     monkeypatch.setattr(dataset_queue_module, "dataset_queue", lambda: queue)
 
     dataset_id = uuid4()
@@ -96,4 +98,4 @@ async def test_context_exit_evicts_vector_engine_without_forcing_proxy_close(mon
     is_vector_engine_cached.assert_called_once_with(**vector_cfg)
     evict_vector_engine.assert_called_once_with(**vector_cfg)
     create_vector_engine.assert_not_called()
-    queue.release_slot_for.assert_called_once_with(dataset_id)
+    queue.release_slot_for.assert_awaited_once_with(dataset_id)
