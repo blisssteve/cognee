@@ -266,7 +266,7 @@ class DatabaseContextManager:
 
         from cognee.infrastructure.databases.dataset_queue import dataset_queue
 
-        dataset_queue().release_slot_for(self._dataset)
+        await dataset_queue().release_slot_for(self._dataset)
 
 
 def set_database_global_context_variables(
