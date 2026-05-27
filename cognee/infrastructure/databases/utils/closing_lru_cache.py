@@ -88,7 +88,7 @@ def _close_value(value):
             # which ops greps for ``Failed to run async close()`` would miss.
             try:
                 done_task.result()
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 logger.warning(
                     "Failed to run async close() for %s during eviction",
                     _value_type,

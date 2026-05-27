@@ -67,7 +67,7 @@ async function healthCheck() {
 /**
  * Add content to Cognee with optional NodeSet tags
  */
-async function addMemory(content, datasetName = config.datasetName || 'default_user', nodeSets = []) {
+async function addMemory(content, datasetName = config.datasetName || 'main_dataset', nodeSets = []) {
   const formData = new FormData();
   const blob = new Blob([content], { type: 'text/plain' });
   formData.append('data', blob, 'memory.txt');
@@ -98,7 +98,7 @@ async function addMemory(content, datasetName = config.datasetName || 'default_u
 /**
  * Trigger cognify to process into knowledge graph
  */
-async function cognify(datasetName = config.datasetName || 'default_user', temporalCognify = true) {
+async function cognify(datasetName = config.datasetName || 'main_dataset', temporalCognify = true) {
   return cogneeRequest('/api/v1/cognify', {
     method: 'POST',
     body: JSON.stringify({

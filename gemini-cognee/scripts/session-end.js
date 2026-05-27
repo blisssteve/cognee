@@ -16,7 +16,7 @@ const __dirname = dirname(__filename);
 // Load config
 let config = {
   cogneeUrl: 'http://localhost:8000',
-  datasetName: 'default_user',  // Shared dataset name
+  datasetName: 'main_dataset',  // Shared dataset name
 };
 
 try {
@@ -103,7 +103,7 @@ ${sessionContent}`;
     const formData = new FormData();
     const blob = new Blob([sessionRecord], { type: 'text/plain' });
     formData.append('data', blob, 'session.txt');
-    formData.append('datasetName', config.datasetName || 'default_user');
+    formData.append('datasetName', config.datasetName || 'main_dataset');
     formData.append('node_set', 'sessions');
     formData.append('node_set', 'conversations');
     formData.append('node_set', `session_${sessionDate.replace(/-/g, '_')}`);
@@ -126,7 +126,7 @@ ${sessionContent}`;
         method: 'POST',
         headers: cognifyHeaders,
         body: JSON.stringify({
-          datasets: [config.datasetName || 'default_user'],
+          datasets: [config.datasetName || 'main_dataset'],
           temporal_cognify: true,
         }),
         signal: AbortSignal.timeout(5000),
