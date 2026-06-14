@@ -6,6 +6,8 @@ export type InjectionSearchType = 'CHUNKS' | 'SUMMARIES' | 'RAG_COMPLETION' | 'G
 
 export interface CogneeConfig {
   cogneeUrl: string;
+  datasetName?: string;
+  datasetId?: string;
   similarityThreshold: number;
   maxMemories: number;
   keywordPatterns: string[];
@@ -21,6 +23,8 @@ export interface CogneeConfig {
 
 const DEFAULT_CONFIG: CogneeConfig = {
   cogneeUrl: 'http://localhost:8000',  // Cognee REST API
+  datasetName: 'main_dataset',
+  datasetId: 'c56b7913-dc61-5364-8efb-5a0298e47582',
   similarityThreshold: 0.7,
   maxMemories: 5,
   keywordPatterns: ['remember', 'note', 'save this', 'important', 'don\'t forget', 'keep in mind'],

@@ -7,7 +7,7 @@ ensureConfigDir();
 const config = loadConfig();
 
 // Initialize Cognee client
-const cogneeClient = new CogneeClient(config.cogneeUrl);
+const cogneeClient = new CogneeClient(config.cogneeUrl, undefined, config.datasetId);
 
 // Track conversation state
 const conversations = new Map();
@@ -342,7 +342,7 @@ ${relevantMemories}
                   ? args.tags.split(',').map((t: string) => t.trim()).filter((t: string) => t.length > 0)
                   : ['user_memories']; // Default NodeSet for manually added memories
 
-                const addResult = await cogneeClient.addMemory(args.content, 'default_user', nodeSets);
+                const addResult = await cogneeClient.addMemory(args.content, config.datasetName || 'main_dataset', nodeSets);
 
                 if (!addResult.success) {
                   return JSON.stringify({
@@ -352,7 +352,7 @@ ${relevantMemories}
                 }
 
                 // Trigger cognify to process into knowledge graph
-                await cogneeClient.cognify();
+                await cogneeClient.cognify(config.datasetName || 'main_dataset');
 
                 return JSON.stringify({
                   success: true,
@@ -432,11 +432,11 @@ ${formattedConversation}`;
 
               // Use NodeSets to organize session data
               const sessionNodeSets = ['sessions', 'conversations', `session_${sessionDate.replace(/-/g, '_')}`];
-              const addResult = await cogneeClient.addMemory(sessionContext, 'default_user', sessionNodeSets);
+              const addResult = await cogneeClient.addMemory(sessionContext, config.datasetName || 'main_dataset', sessionNodeSets);
 
               if (addResult.success) {
                 // Use temporal cognify for time-aware knowledge extraction
-                await cogneeClient.cognify('default_user', { temporalCognify: true });
+                await cogneeClient.cognify(config.datasetName || 'main_dataset', { temporalCognify: true });
                 showToast?.("Session saved to memory", "success");
               }
             } catch (error) {

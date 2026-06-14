@@ -8,6 +8,7 @@ This module provides a unified interface for interacting with Cognee, supporting
 
 import sys
 import hashlib
+import os
 from typing import Optional, Any, List, Dict
 from uuid import UUID
 from contextlib import redirect_stdout
@@ -44,6 +45,7 @@ class CogneeClient:
     def __init__(self, api_url: Optional[str] = None, api_token: Optional[str] = None):
         self.api_url = api_url.rstrip("/") if api_url else None
         self.api_token = api_token
+        self.default_dataset_id = (os.getenv("COGNEE_DATASET_ID") or "").strip() or None
         self.use_api = bool(api_url)
 
         # Extract tenant ID from tenant URL pattern: tenant-<uuid>.*.cognee.ai
@@ -80,9 +82,28 @@ class CogneeClient:
             if self.tenant_id:
                 headers["X-Api-Key"] = self.api_token
                 headers["X-Tenant-Id"] = self.tenant_id
-            else:
+            elif "." in self.api_token:
                 headers["Authorization"] = f"Bearer {self.api_token}"
+            else:
+                headers["X-Api-Key"] = self.api_token
         return headers
+
+    def _use_default_dataset_id(self, dataset_name: Optional[str]) -> bool:
+        """Return True when name-based 'main_dataset' should use COGNEE_DATASET_ID."""
+        return bool(self.default_dataset_id and (dataset_name is None or dataset_name == "main_dataset"))
+
+    def _dataset_form_data(self, dataset_name: Optional[str]) -> Dict[str, str]:
+        """Build API form fields, preferring canonical UUID over ambiguous dataset names."""
+        if self._use_default_dataset_id(dataset_name):
+            return {"datasetId": self.default_dataset_id or ""}
+        return {"datasetName": dataset_name or "main_dataset"}
+
+    def _dataset_json_scope(self, datasets: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Build JSON dataset scope, preferring COGNEE_DATASET_ID for default main_dataset."""
+        requested = datasets or ["main_dataset"]
+        if self.default_dataset_id and requested == ["main_dataset"]:
+            return {"dataset_ids": [self.default_dataset_id]}
+        return {"datasets": requested}
 
     @staticmethod
     def _json_or_success(response: httpx.Response) -> Dict[str, Any]:
@@ -141,9 +162,7 @@ class CogneeClient:
             endpoint = f"{self.api_url}/api/v1/add"
 
             files = self._text_upload(content)
-            form_data = {
-                "datasetName": dataset_name,
-            }
+            form_data = self._dataset_form_data(dataset_name)
             if node_set is not None:
                 form_data["node_set"] = json.dumps(node_set)
 
@@ -188,7 +207,7 @@ class CogneeClient:
             # API mode: Make HTTP request
             endpoint = f"{self.api_url}/api/v1/cognify"
             payload = {
-                "datasets": datasets or ["main_dataset"],
+                **self._dataset_json_scope(datasets),
                 "run_in_background": False,
             }
             if custom_prompt:
@@ -497,9 +516,12 @@ class CogneeClient:
                         "answer": str(data),
                         "context": "",
                     },
-                    "dataset_name": dataset_name,
                     "session_id": session_id,
                 }
+                if self._use_default_dataset_id(dataset_name):
+                    payload["dataset_id"] = self.default_dataset_id
+                else:
+                    payload["dataset_name"] = dataset_name
                 response = await self.client.post(
                     endpoint,
                     json=payload,
@@ -510,7 +532,7 @@ class CogneeClient:
 
             endpoint = f"{self.api_url}/api/v1/remember"
             files = self._text_upload(data)
-            form_data = {"datasetName": dataset_name}
+            form_data = self._dataset_form_data(dataset_name)
             if custom_prompt:
                 form_data["custom_prompt"] = custom_prompt
             response = await self.client.post(
@@ -553,7 +575,9 @@ class CogneeClient:
             if search_type:
                 payload["search_type"] = search_type.upper()
             if datasets:
-                payload["datasets"] = datasets
+                payload.update(self._dataset_json_scope(datasets))
+            elif self.default_dataset_id:
+                payload["dataset_ids"] = [self.default_dataset_id]
             if session_id:
                 payload["session_id"] = session_id
             response = await self.client.post(endpoint, json=payload, headers=self._get_headers())
@@ -598,7 +622,11 @@ class CogneeClient:
         """Enrich knowledge graph and bridge session data via improve()."""
         if self.use_api:
             endpoint = f"{self.api_url}/api/v1/improve"
-            payload = {"dataset_name": dataset_name}
+            payload: Dict[str, Any]
+            if self._use_default_dataset_id(dataset_name):
+                payload = {"dataset_id": self.default_dataset_id}
+            else:
+                payload = {"dataset_name": dataset_name}
             if session_ids:
                 payload["session_ids"] = session_ids
             response = await self.client.post(endpoint, json=payload, headers=self._get_headers())

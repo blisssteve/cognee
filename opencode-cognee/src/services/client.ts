@@ -40,10 +40,12 @@ export interface AddResponse {
 export class CogneeClient {
   private baseUrl: string;
   private apiToken?: string;
+  private datasetId?: string;
 
-  constructor(baseUrl: string, apiToken?: string) {
+  constructor(baseUrl: string, apiToken?: string, datasetId?: string) {
     this.baseUrl = baseUrl.replace(/\/$/, ''); // Remove trailing slash
     this.apiToken = apiToken;
+    this.datasetId = datasetId;
   }
 
   private getHeaders(): Record<string, string> {
@@ -51,7 +53,11 @@ export class CogneeClient {
       'Content-Type': 'application/json',
     };
     if (this.apiToken) {
-      headers['Authorization'] = `Bearer ${this.apiToken}`;
+      if (this.apiToken.includes('.')) {
+        headers['Authorization'] = `Bearer ${this.apiToken}`;
+      } else {
+        headers['X-Api-Key'] = this.apiToken;
+      }
     }
     return headers;
   }
@@ -73,7 +79,11 @@ export class CogneeClient {
     const blob = new Blob([content], { type: 'text/plain' });
     const formData = new FormData();
     formData.append('data', blob, 'memory.txt');
-    formData.append('datasetName', datasetName);
+    if (this.datasetId && datasetName === 'main_dataset') {
+      formData.append('datasetId', this.datasetId);
+    } else {
+      formData.append('datasetName', datasetName);
+    }
     
     // Add NodeSet tags if provided
     if (nodeSets && nodeSets.length > 0) {
@@ -84,7 +94,11 @@ export class CogneeClient {
 
     const headers: Record<string, string> = {};
     if (this.apiToken) {
-      headers['Authorization'] = `Bearer ${this.apiToken}`;
+      if (this.apiToken.includes('.')) {
+        headers['Authorization'] = `Bearer ${this.apiToken}`;
+      } else {
+        headers['X-Api-Key'] = this.apiToken;
+      }
     }
     // Don't set Content-Type - let fetch set it with boundary for multipart
 
@@ -122,9 +136,9 @@ export class CogneeClient {
   ): Promise<AddResponse> {
     const { useCustomOntology = false, temporalCognify = true } = options;
     
-    const body: Record<string, any> = {
-      datasets: [datasetName],
-    };
+    const body: Record<string, any> = this.datasetId && datasetName === 'main_dataset'
+      ? { dataset_ids: [this.datasetId] }
+      : { datasets: [datasetName] };
 
     // Enable temporal cognify for time-aware knowledge extraction
     if (temporalCognify) {
@@ -178,6 +192,9 @@ export class CogneeClient {
       search_type: searchType,
       top_k: topK,
     };
+    if (this.datasetId) {
+      body.dataset_ids = [this.datasetId];
+    }
     
     // Add session_id for conversational context if provided
     if (sessionId) {

@@ -104,6 +104,7 @@ services:
       # Use Docker service name so MCP can reach the cognee API on the shared network.
       - API_URL=http://cognee:8000
       - API_TOKEN=${COGNEE_API_TOKEN}
+      - COGNEE_MCP_AGENT_SCOPED=false
       - LLM_API_KEY=${LLM_API_KEY}
       - LLM_PROVIDER=${LLM_PROVIDER:-openai}
       - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}

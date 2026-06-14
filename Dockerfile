@@ -50,6 +50,14 @@ COPY ./kuzu /app/kuzu
 RUN --mount=type=cache,target=/root/.cache/uv \
 uv sync --extra debug --extra api --extra postgres --extra neo4j --extra llama-index --extra ollama --extra mistral --extra groq --extra anthropic --extra chromadb --extra codegraph --extra baml --extra monitoring --frozen --no-dev --no-editable
 
+# Install ScrapeGraphAI community integration without its stale cognee==0.5.3
+# dependency pin. scrapegraph-py 2.x removed the top-level Client export used by
+# cognee-community-tasks-scrapegraph 0.1.1, so keep the last compatible 1.x line.
+RUN /app/.venv/bin/python -m ensurepip --upgrade && \
+    /app/.venv/bin/python -m pip install --no-deps \
+        cognee-community-tasks-scrapegraph==0.1.1 \
+        scrapegraph-py==1.46.0
+
 FROM python:3.12-slim-bookworm
 
 RUN apt-get update && apt-get install -y \
