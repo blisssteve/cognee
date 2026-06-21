@@ -187,6 +187,7 @@ async def _remember_entry(
     *,
     dataset_name: str,
     session_id: Optional[str],
+    dataset_id: Optional[UUID] = None,
     user,
     skill_improvement: Optional[dict[str, Any]] = None,
 ) -> "RememberResult":
@@ -202,6 +203,7 @@ async def _remember_entry(
         payload = await client.remember_entry(
             entry,
             dataset_name=dataset_name,
+            dataset_id=dataset_id,
             session_id=session_id,
             skill_improvement=skill_improvement,
         )
@@ -221,6 +223,7 @@ async def _remember_entry(
     return await _dispatch_session_entry(
         entry,
         dataset_name=dataset_name,
+        dataset_id=dataset_id,
         session_id=session_id,
         user=user,
         skill_improvement=skill_improvement,
@@ -232,6 +235,7 @@ async def _dispatch_session_entry(
     *,
     dataset_name: str,
     session_id: Optional[str],
+    dataset_id: Optional[UUID] = None,
     user,
     skill_improvement: Optional[dict[str, Any]] = None,
 ) -> "RememberResult":
@@ -248,6 +252,7 @@ async def _dispatch_session_entry(
         run, dataset = await remember_skill_run_entry(
             entry,
             dataset_name=dataset_name,
+            dataset_id=dataset_id,
             session_id=session_id,
             user=user,
         )
@@ -316,17 +321,24 @@ async def _dispatch_session_entry(
     # (e.g. the dashboard listing) can't match the session via granted
     # dataset reads. We backfill via ensure_and_touch_session, which
     # upserts the row and only sets dataset_id when currently null.
+    resolved_dataset: Optional[UUID] = None
     try:
         from uuid import UUID as _UUID
 
         from cognee.modules.data.methods.get_authorized_dataset import get_authorized_dataset
+        from cognee.modules.data.methods.get_authorized_dataset_by_name import (
+            get_authorized_dataset_by_name,
+        )
         from cognee.modules.session_lifecycle.metrics import ensure_and_touch_session
 
-        resolved_dataset = None
         try:
-            ds = await get_authorized_dataset(user, dataset_name, "write")
+            ds = (
+                await get_authorized_dataset(user, dataset_id, "write")
+                if dataset_id
+                else await get_authorized_dataset_by_name(dataset_name, user, "write")
+            )
             if ds is not None:
-                resolved_dataset = ds.id
+                resolved_dataset = UUID(str(ds.id))
         except Exception:
             # Fall through with None — we still create the session row.
             resolved_dataset = None
@@ -339,9 +351,11 @@ async def _dispatch_session_entry(
     except Exception as exc:
         logger.debug("remember: pre-upsert session_record failed (%s)", exc)
 
+    result_dataset_id = resolved_dataset or dataset_id
     result = RememberResult(
         status="session_stored",
         dataset_name=dataset_name,
+        dataset_id=str(result_dataset_id) if result_dataset_id else None,
         session_ids=[session_id],
     )
     result.elapsed_seconds = time.monotonic() - result._started_at
@@ -762,6 +776,7 @@ async def remember(
         return await _remember_entry(
             data,
             dataset_name=dataset_name,
+            dataset_id=kwargs.get("dataset_id"),
             session_id=session_id,
             user=kwargs.get("user"),
             skill_improvement=kwargs.get("skill_improvement"),

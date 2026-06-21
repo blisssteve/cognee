@@ -281,7 +281,7 @@ class TestSkillContract(unittest.TestCase):
                     "cognee.modules.tools.skill_runs.resolve_authorized_user_datasets",
                     new_callable=AsyncMock,
                     return_value=(user, [dataset]),
-                ),
+                ) as mock_resolve,
                 patch(
                     "cognee.modules.tools.skill_runs.resolve_skills",
                     new_callable=AsyncMock,
@@ -294,14 +294,16 @@ class TestSkillContract(unittest.TestCase):
             ):
                 run, resolved_dataset = await remember_skill_run_entry(
                     entry,
-                    dataset_name="project",
+                    dataset_name="wrong-duplicate-name",
+                    dataset_id=dataset.id,
                     session_id="session-1",
                     user=user,
                 )
-                return run, resolved_dataset, mock_add
+                return run, resolved_dataset, mock_add, mock_resolve
 
-        run, resolved_dataset, mock_add = _run(run_entry())
+        run, resolved_dataset, mock_add, mock_resolve = _run(run_entry())
         assert resolved_dataset is dataset
+        mock_resolve.assert_awaited_once_with(dataset.id, user)
         assert run.selected_skill_id == str(skill.id)
         assert run.selected_skill_name == "code-review"
         assert run.selected_skill is skill

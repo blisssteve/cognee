@@ -47,8 +47,7 @@ services:
       - VECTOR_DB_PASSWORD=cognee
       - VECTOR_DB_URL=
       - VECTOR_DB_KEY=
-      - CACHE_HOST=redis
-      - CACHE_PORT=6379
+      - CACHE_BACKEND=postgres
       # Enable cross-process/multi-task serialisation for Ladybug writes.
       # This avoids concurrent Ladybug connection use that can corrupt the
       # on-disk WAL. (Performance impact is lower write throughput.)
@@ -215,29 +214,6 @@ services:
     networks:
       - cognee-network
 
-  # Redis publishes host port 6380 to avoid conflicts with host Redis on 6379.
-  redis:
-    image: redis:7-alpine
-    container_name: redis
-    # profiles:
-    #   - redis
-    ports:
-      - "6380:6379"
-    networks:
-      - cognee-network
-    volumes:
-      - redis_data:/data
-    command: [ "redis-server", "--appendonly", "yes" ]
-
-
-  redisinsight:
-    image: redislabs/redisinsight:latest
-    container_name: redisinsight
-    restart: always
-    ports:
-      - "5540:5540"
-    networks:
-      - cognee-network
 
 networks:
   cognee-network:
@@ -245,6 +221,5 @@ networks:
 
 volumes:
   postgres_data:
-  redis_data:
   neo4j_data:
   ladybug_data:

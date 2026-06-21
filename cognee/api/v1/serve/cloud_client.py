@@ -141,6 +141,7 @@ class CloudClient:
         self,
         entry,
         dataset_name: str = "main_dataset",
+        dataset_id: Optional[UUID] = None,
         session_id: Optional[str] = None,
         skill_improvement: Optional[dict] = None,
     ) -> dict:
@@ -159,6 +160,8 @@ class CloudClient:
             "session_id": session_id,
             "skill_improvement": skill_improvement,
         }
+        if dataset_id:
+            payload["dataset_id"] = str(dataset_id)
 
         async with session.post(
             f"{self.service_url}/api/v1/remember/entry",

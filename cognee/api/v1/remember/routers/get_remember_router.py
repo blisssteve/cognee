@@ -5,8 +5,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi import Form, File, UploadFile as UF, Depends
-from typing import List, Optional, Union, Literal, Annotated
-from pydantic import BaseModel, Field, WithJsonSchema
+from typing import Any, List, Optional, Union, Literal, Annotated
+from pydantic import AliasChoices, BaseModel, Field, WithJsonSchema
 
 from cognee.memory import QAEntry, TraceEntry, FeedbackEntry, SkillRunEntry
 from cognee.modules.users.models import User
@@ -380,6 +380,15 @@ def get_remember_router() -> APIRouter:
             Field(discriminator="type"),
         ]
         dataset_name: str = "main_dataset"
+        dataset_id: Union[UUID, Literal[""], None] = Field(
+            default=None,
+            validation_alias=AliasChoices("dataset_id", "datasetId"),
+            examples=[""],
+            description=(
+                "UUID of the target dataset. When provided, this takes precedence over "
+                "dataset_name so typed session entries do not resolve ambiguous duplicate names."
+            ),
+        )
         session_id: Optional[str] = Field(
             default=None,
             examples=["claude-code-1718000000"],
@@ -419,12 +428,15 @@ def get_remember_router() -> APIRouter:
         from cognee.api.v1.remember import remember as cognee_remember
 
         try:
+            remember_kwargs: dict[str, Any] = {"skill_improvement": payload.skill_improvement}
+            if payload.dataset_id:
+                remember_kwargs["dataset_id"] = payload.dataset_id
             result = await cognee_remember(
                 payload.entry,
                 dataset_name=payload.dataset_name,
                 session_id=payload.session_id,
                 user=user,
-                skill_improvement=payload.skill_improvement,
+                **remember_kwargs,
             )
             return jsonable_encoder(result.to_dict())
         except ValueError as error:

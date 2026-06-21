@@ -13,6 +13,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 from cognee.api.v1.serve.cloud_client import CloudClient
 
@@ -42,6 +43,21 @@ class _FakeSession:
 
     def post(self, _url, data=None, **kwargs):
         self.last_form = data
+        return _FakeResponse()
+
+    async def close(self):
+        self.closed = True
+
+
+class _FakeJsonSession:
+    """Minimal aiohttp.ClientSession stand-in that captures JSON POST payloads."""
+
+    def __init__(self):
+        self.last_json = None
+        self.closed = False
+
+    def post(self, _url, json=None, **kwargs):
+        self.last_json = json
         return _FakeResponse()
 
     async def close(self):
@@ -132,6 +148,33 @@ def test_remember_skills_rejects_empty_folder(tmp_path):
         assert "No SKILL.md files" in str(e)
         return
     raise AssertionError("expected ValueError for empty skills folder")
+
+
+def test_remember_entry_forwards_dataset_id():
+    client = CloudClient(service_url="https://example.test", api_key="k")
+    fake_session = _FakeJsonSession()
+    dataset_id = uuid4()
+
+    class FakeEntry:
+        def model_dump(self, mode):
+            assert mode == "json"
+            return {"type": "qa", "question": "Q", "context": "C", "answer": "A"}
+
+    async def run():
+        with patch.object(client, "_get_session", return_value=fake_session):
+            await client.remember_entry(
+                FakeEntry(),
+                dataset_name="main_dataset",
+                dataset_id=dataset_id,
+                session_id="session-1",
+            )
+
+    asyncio.run(run())
+
+    assert fake_session.last_json is not None
+    assert fake_session.last_json["dataset_id"] == str(dataset_id)
+    assert fake_session.last_json["dataset_name"] == "main_dataset"
+    assert fake_session.last_json["session_id"] == "session-1"
 
 
 if __name__ == "__main__":
