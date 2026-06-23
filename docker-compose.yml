@@ -19,8 +19,7 @@ services:
       - .env
     environment:
       - DEBUG=false # Change to true if debugging
-      - HOST=0.0.0.0
-      - ENVIRONMENT=local
+      - ENV=local
       - LOG_LEVEL=INFO
       # CAUTION: Default '*' allows all origins. Override with specific domains in production.
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-*}
@@ -97,8 +96,11 @@ services:
     env_file:
       - .env
     environment:
-      - TRANSPORT_MODE=http
+      - DEBUG=false # Change to true if debugging
+      - ENV=local
+      - LOG_LEVEL=INFO
       - MCP_LOG_LEVEL=INFO
+      - TRANSPORT_MODE=http
       - PYTHONUNBUFFERED=1
       # Use Docker service name so MCP can reach the cognee API on the shared network.
       - API_URL=http://cognee:8000

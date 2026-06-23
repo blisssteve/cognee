@@ -176,7 +176,7 @@ docker-compose --profile ui up
 
 4. **Configure rate limiting**: Set `LLM_RATE_LIMIT_ENABLED=true` to avoid hitting provider limits.
 
-5. **Monitor**: Set `SENTRY_REPORTING_URL` for error tracking. Install with `pip install cognee[monitoring]`.
+5. **Trace**: Enable OpenTelemetry tracing with `COGNEE_TRACING_ENABLED=true` and an OTLP endpoint. Install with `pip install cognee[tracing]`.
 
 ---
 
@@ -185,7 +185,7 @@ docker-compose --profile ui up
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `LLM_API_KEY` | Yes | — | API key for your LLM provider |
-| `LLM_MODEL` | No | `openai/gpt-4o-mini` | Model identifier |
+| `LLM_MODEL` | No | `openai/gpt-5-mini` | Model identifier |
 | `LLM_PROVIDER` | No | `openai` | LLM provider name |
 | `DB_PROVIDER` | No | `sqlite` | `sqlite` or `postgres` |
 | `DB_HOST` | If postgres | — | Database host |
