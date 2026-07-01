@@ -225,8 +225,6 @@ class OllamaAPIAdapter(LLMInterface):
         async with open_data_file(input, mode="rb") as image_file:
             encoded_image = base64.b64encode(image_file.read()).decode("utf-8")
 
-        # Use litellm for external vision model (e.g. OpenRouter)
-        # This avoids calling local Ollama for vision when a separate vision API is configured
         async with llm_rate_limiter_context_manager():
             response = await litellm.acompletion(
                 model=self.vision_model,
@@ -256,4 +254,8 @@ class OllamaAPIAdapter(LLMInterface):
         ):
             raise ValueError("Image transcription failed. No response received.")
 
-        return response.choices[0].message.content
+        content = response.choices[0].message.content
+        if content is None:
+            raise ValueError("Image transcription failed. No content returned.")
+
+        return content
