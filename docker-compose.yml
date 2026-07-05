@@ -22,7 +22,7 @@ services:
       - ENV=local
       - LOG_LEVEL=INFO
       # CAUTION: Default '*' allows all origins. Override with specific domains in production.
-      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-*}
+      - CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:3005,http://127.0.0.1:3000,https://asus-steve-wsl.taile64e8.ts.net:3005
       # Override .env hostnames to use Docker service names
       - DB_HOST=postgres
       - DB_PORT=5432
@@ -62,8 +62,8 @@ services:
       # Allows the container to reach your local machine using "host.docker.internal" instead of "localhost"
       - "host.docker.internal:host-gateway"
     ports:
-      - 8000:8000
-      - 5678:5678 # Debugger port
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:5678:5678" # Debugger port
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
@@ -127,6 +127,11 @@ services:
     restart: always
     environment:
       - NEXT_PUBLIC_BACKEND_API_URL=${NEXT_PUBLIC_BACKEND_API_URL:-http://localhost:8000}
+      # Browser-side URL for users opening the UI from another Tailnet device.
+      - NEXT_PUBLIC_LOCAL_API_URL=${NEXT_PUBLIC_LOCAL_API_URL:-https://asus-steve-wsl.taile64e8.ts.net:8000}
+      # Server-side Next.js routes should use Docker DNS to reach the API container.
+      - LOCAL_API_URL=${LOCAL_API_URL:-http://cognee:8000}
+      - NEXT_PUBLIC_IS_CLOUD_ENVIRONMENT=false
     # profiles:
     #     - ui
     build:
@@ -137,7 +142,7 @@ services:
       - ./cognee-frontend/public:/app/public
       - ./cognee-frontend/.env:/app/.env
     ports:
-      - 3005:3000
+      - "127.0.0.1:3005:3000"
       # - 9229:9229 # Debugging
     networks:
       - cognee-network

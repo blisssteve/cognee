@@ -93,6 +93,7 @@ def get_configuration_router() -> APIRouter:
         """
         return await method_get_principal_configuration(config_id=config_id)
 
+    @router.get("/get_user_configuration", response_model=list)
     @router.get("/get_user_configuration/", response_model=list)
     async def get_user_all_configuration(
         user: User = Depends(get_authenticated_user),

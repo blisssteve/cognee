@@ -113,8 +113,26 @@ class GenericAPIAdapter(LLMInterface):
 
         self.instructor_mode = instructor_mode if instructor_mode else self.default_instructor_mode
 
+        # Reasoning models (e.g. LongCat-2.0) sometimes emit their JSON in
+        # `reasoning_content` while leaving `content=None`. Instructor's
+        # json_mode only reads `content`, causing "EOF while parsing" failures.
+        # Wrap litellm.acompletion to copy reasoning_content -> content when
+        # content is empty, before instructor processes the response.
+        async def _reasoning_fallback_acompletion(**kwargs):
+            response = await litellm.acompletion(**kwargs)
+            for choice in getattr(response, "choices", []):
+                msg = getattr(choice, "message", None)
+                if msg and not getattr(msg, "content", None):
+                    rc = getattr(msg, "reasoning_content", None)
+                    if not rc:
+                        psf = getattr(msg, "provider_specific_fields", None) or {}
+                        rc = psf.get("reasoning_content")
+                    if rc:
+                        msg.content = rc
+            return response
+
         self.aclient = instructor.from_litellm(
-            litellm.acompletion, mode=instructor.Mode(self.instructor_mode)
+            _reasoning_fallback_acompletion, mode=instructor.Mode(self.instructor_mode)
         )
 
     async def acreate_str_output(

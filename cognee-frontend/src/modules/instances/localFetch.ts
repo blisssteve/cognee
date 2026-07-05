@@ -17,6 +17,13 @@ export default async function localFetch(url: URL | RequestInfo, options: Reques
   if (!urlStr.startsWith("/")) {
     urlStr = `/${urlStr}`;
   }
+
+  // Avoid FastAPI's slash-normalization redirects. Behind Tailscale Serve those
+  // redirects can carry an http:// Location, which browsers block as mixed content.
+  const [path, query = ""] = urlStr.split("?", 2);
+  const normalizedPath = path.length > 1 ? path.replace(/\/+$/, "") : path;
+  urlStr = query ? `${normalizedPath}?${query}` : normalizedPath;
+
   const fullUrl = urlStr === "/health" || urlStr.startsWith("/health?")
     ? localApiUrl + urlStr
     : localApiUrl + "/api" + (/^\/v\d+(\/|\?|$)/.test(urlStr) ? urlStr : "/v1" + urlStr);
