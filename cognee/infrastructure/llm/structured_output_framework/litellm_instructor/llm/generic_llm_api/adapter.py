@@ -108,8 +108,12 @@ class GenericAPIAdapter(LLMInterface):
         self._base_llm_args: dict[str, Any] = llm_args or {}
         self.llm_args = self._base_llm_args
         self.vision_model = vision_model if vision_model else model  # Fall back to main model
-        self.vision_endpoint = vision_endpoint if vision_endpoint else endpoint  # Fall back to main endpoint
-        self.vision_api_key = vision_api_key if vision_api_key else api_key  # Fall back to main API key
+        self.vision_endpoint = (
+            vision_endpoint if vision_endpoint else endpoint
+        )  # Fall back to main endpoint
+        self.vision_api_key = (
+            vision_api_key if vision_api_key else api_key
+        )  # Fall back to main API key
 
         self.instructor_mode = instructor_mode if instructor_mode else self.default_instructor_mode
 
