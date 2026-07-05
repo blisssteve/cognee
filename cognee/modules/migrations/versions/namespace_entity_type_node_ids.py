@@ -135,6 +135,17 @@ from cognee.modules.migrations.versions._vector_rekey import (
 
 logger = logging.getLogger(__name__)
 
+# Keep SQL IN-clause parameter counts below asyncpg's 32767 argument limit.
+# Edge migration uses two IN clauses in one statement, so leave wide headroom.
+_SQL_IN_CHUNK_SIZE = 10_000
+
+
+def _chunks(values, size: int = _SQL_IN_CHUNK_SIZE):
+    values = list(values)
+    for index in range(0, len(values), size):
+        yield values[index : index + size]
+
+
 # Stored DataPoint ``type`` property -> interim per-kind prefix this branch
 # briefly used before the model-owned scheme. The kind string itself is the
 # class-name namespace of the new scheme.
@@ -549,14 +560,6 @@ async def _migrate_ledger_edges(session, remap: dict, dataset_id) -> None:
     from cognee.modules.graph.models import Edge
 
     old_uuids = {UUID(old) for old in remap}
-    affected_stmt = select(
-        Edge.id,
-        Edge.user_id,
-        Edge.dataset_id,
-        Edge.source_node_id,
-        Edge.destination_node_id,
-        Edge.relationship_name,
-    ).where(or_(Edge.source_node_id.in_(old_uuids), Edge.destination_node_id.in_(old_uuids)))
 
     def migrated(row):
         new_source = remap.get(str(row.source_node_id))
@@ -566,30 +569,45 @@ async def _migrate_ledger_edges(session, remap: dict, dataset_id) -> None:
             "destination_node_id": UUID(new_target) if new_target else row.destination_node_id,
         }
 
-    await _recompute_ledger_pks(
-        session,
-        dataset_id,
-        model=Edge,
-        affected_stmt=affected_stmt,
-        migrated_values=migrated,
-        old_pk=lambda row, tenant: _frozen_edge_pk(
-            tenant,
-            row.user_id,
-            row.dataset_id,
-            row.source_node_id,
-            row.relationship_name,
-            row.destination_node_id,
-        ),
-        new_pk=lambda row, tenant, m: _frozen_edge_pk(
-            tenant,
-            row.user_id,
-            row.dataset_id,
-            m["source_node_id"],
-            row.relationship_name,
-            m["destination_node_id"],
-        ),
-        kind="Edge",
-    )
+    for old_uuid_chunk in _chunks(old_uuids):
+        affected_stmt = select(
+            Edge.id,
+            Edge.user_id,
+            Edge.dataset_id,
+            Edge.source_node_id,
+            Edge.destination_node_id,
+            Edge.relationship_name,
+        ).where(
+            or_(
+                Edge.source_node_id.in_(old_uuid_chunk),
+                Edge.destination_node_id.in_(old_uuid_chunk),
+            )
+        )
+
+        await _recompute_ledger_pks(
+            session,
+            dataset_id,
+            model=Edge,
+            affected_stmt=affected_stmt,
+            migrated_values=migrated,
+            old_pk=lambda row, tenant: _frozen_edge_pk(
+                tenant,
+                row.user_id,
+                row.dataset_id,
+                row.source_node_id,
+                row.relationship_name,
+                row.destination_node_id,
+            ),
+            new_pk=lambda row, tenant, m: _frozen_edge_pk(
+                tenant,
+                row.user_id,
+                row.dataset_id,
+                m["source_node_id"],
+                row.relationship_name,
+                m["destination_node_id"],
+            ),
+            kind="Edge",
+        )
 
 
 async def _migrate_ledger_nodes(session, remap: dict, dataset_id) -> None:
@@ -599,24 +617,25 @@ async def _migrate_ledger_nodes(session, remap: dict, dataset_id) -> None:
     from cognee.modules.graph.models import Node
 
     old_uuids = {UUID(old) for old in remap}
-    affected_stmt = select(Node.id, Node.user_id, Node.dataset_id, Node.data_id, Node.slug).where(
-        Node.slug.in_(old_uuids)
-    )
+    for old_uuid_chunk in _chunks(old_uuids):
+        affected_stmt = select(
+            Node.id, Node.user_id, Node.dataset_id, Node.data_id, Node.slug
+        ).where(Node.slug.in_(old_uuid_chunk))
 
-    await _recompute_ledger_pks(
-        session,
-        dataset_id,
-        model=Node,
-        affected_stmt=affected_stmt,
-        migrated_values=lambda row: {"slug": UUID(remap[str(row.slug)])},
-        old_pk=lambda row, tenant: _frozen_node_pk(
-            tenant, row.user_id, row.dataset_id, row.data_id, row.slug
-        ),
-        new_pk=lambda row, tenant, m: _frozen_node_pk(
-            tenant, row.user_id, row.dataset_id, row.data_id, m["slug"]
-        ),
-        kind="Node",
-    )
+        await _recompute_ledger_pks(
+            session,
+            dataset_id,
+            model=Node,
+            affected_stmt=affected_stmt,
+            migrated_values=lambda row: {"slug": UUID(remap[str(row.slug)])},
+            old_pk=lambda row, tenant: _frozen_node_pk(
+                tenant, row.user_id, row.dataset_id, row.data_id, row.slug
+            ),
+            new_pk=lambda row, tenant, m: _frozen_node_pk(
+                tenant, row.user_id, row.dataset_id, row.data_id, m["slug"]
+            ),
+            kind="Node",
+        )
 
 
 async def _migrate_ledger(id_map: dict, dataset_id) -> None:
