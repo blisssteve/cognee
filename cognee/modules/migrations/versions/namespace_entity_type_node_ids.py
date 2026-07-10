@@ -139,6 +139,12 @@ logger = logging.getLogger(__name__)
 # Edge migration uses two IN clauses in one statement, so leave wide headroom.
 _SQL_IN_CHUNK_SIZE = 10_000
 
+# Ladybug can assert in csr_node_group.cpp when the migration tries to re-create
+# very large edge sets in one UNWIND/MERGE batch. Keep graph writes bounded and
+# checkpointed by the adapter's add_* methods so a retry resumes idempotently.
+_GRAPH_NODE_CHUNK_SIZE = 2_000
+_GRAPH_EDGE_CHUNK_SIZE = 1_000
+
 
 def _chunks(values, size: int = _SQL_IN_CHUNK_SIZE):
     values = list(values)
@@ -684,13 +690,35 @@ async def _migrate_ledger(id_map: dict, dataset_id) -> None:
         await session.commit()
 
 
+def _dedupe_edges_for_upsert(edges: list) -> list:
+    """Collapse duplicate graph-edge upserts onto the adapter's MERGE key.
+
+    ``LadybugAdapter.add_edges`` upserts one relationship per
+    ``(source_id, target_id, relationship_name)`` using Cypher ``MERGE``. Real
+    historical graphs can contain duplicate logical edges that differ only in
+    properties/timestamps; passing those duplicates in the same ``UNWIND`` batch
+    can trigger a Ladybug ``csr_node_group.cpp`` assertion. Sequential upsert
+    semantics would leave the last copy's properties, so keep that value.
+    """
+    deduped = {}
+    for source_id, target_id, relationship_name, edge_properties in edges:
+        deduped[(source_id, target_id, relationship_name)] = (
+            source_id,
+            target_id,
+            relationship_name,
+            edge_properties,
+        )
+    return list(deduped.values())
+
+
 async def _migrate_graph(graph_engine, id_map: dict, properties_by_id: dict, edges: list) -> int:
     """Remap old-scheme node ids (and their edges) in the graph database."""
     # 1) Create the remapped nodes (new IDs, all original properties preserved).
     new_nodes = [
         _make_node({**properties_by_id[old_id], "id": new_id}) for old_id, new_id in id_map.items()
     ]
-    await graph_engine.add_nodes(new_nodes)
+    for node_chunk in _chunks(new_nodes, _GRAPH_NODE_CHUNK_SIZE):
+        await graph_engine.add_nodes(node_chunk)
 
     # 2) Re-create every edge touching a remapped node onto the new endpoints.
     #    Edges between two unchanged nodes are kept aside as survivors, and the
@@ -723,8 +751,10 @@ async def _migrate_graph(graph_engine, id_map: dict, properties_by_id: dict, edg
                 affected_neighbors.add(target_id)
         else:
             survivor_edges.append((source_id, target_id, relationship_name, edge_properties or {}))
+    remapped_edges = _dedupe_edges_for_upsert(remapped_edges)
     if remapped_edges:
-        await graph_engine.add_edges(remapped_edges)
+        for edge_chunk in _chunks(remapped_edges, _GRAPH_EDGE_CHUNK_SIZE):
+            await graph_engine.add_edges(edge_chunk)
 
     # 3) Delete the old nodes. A detach-delete also drops their stale edges,
     #    which we already re-created against the new node IDs above.
@@ -742,8 +772,10 @@ async def _migrate_graph(graph_engine, id_map: dict, properties_by_id: dict, edg
         for edge in survivor_edges
         if edge[0] in affected_neighbors or edge[1] in affected_neighbors
     ]
+    at_risk = _dedupe_edges_for_upsert(at_risk)
     if at_risk:
-        await graph_engine.add_edges(at_risk)
+        for edge_chunk in _chunks(at_risk, _GRAPH_EDGE_CHUNK_SIZE):
+            await graph_engine.add_edges(edge_chunk)
 
     return len(remapped_edges)
 

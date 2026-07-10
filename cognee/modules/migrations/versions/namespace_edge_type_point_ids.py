@@ -40,6 +40,22 @@ _COLLECTION_KIND = "EdgeType"
 _INDEX_FIELD = "relationship_name"
 _COLLECTION = f"{_COLLECTION_KIND}_{_INDEX_FIELD}"
 
+# Keep vector-store ``IN (...)`` parameter lists below asyncpg's 32767 argument
+# limit. PGVector's native re-key issues separate old-id and new-id SELECTs, so
+# 10k leaves wide margin and mirrors the entity migration's SQL chunking.
+_REKEY_CHUNK_SIZE = 10_000
+
+
+def _chunks(values, size: int = _REKEY_CHUNK_SIZE):
+    values = list(values)
+    for index in range(0, len(values), size):
+        yield values[index : index + size]
+
+
+def _chunk_map(id_map: dict):
+    for old_ids in _chunks(id_map.keys()):
+        yield {old_id: id_map[old_id] for old_id in old_ids}
+
 
 def _frozen_normalize(value: str) -> str:
     """The released normalization (lower, spaces->_, strip apostrophes)."""
@@ -113,36 +129,42 @@ async def _apply_map(context: MigrationContext, id_map: dict, text_by_old: dict)
     if not id_map or context.vector_engine is None:
         return
 
-    if await rekey_native(context.vector_engine, _COLLECTION, id_map):
+    native = None
+    for id_chunk in _chunk_map(id_map):
+        native = await rekey_native(context.vector_engine, _COLLECTION, id_chunk)
+        if not native:
+            break
+    if native:
         return
 
     from cognee.infrastructure.databases.vector.exceptions import CollectionNotFoundError
 
-    try:
-        rows = await context.vector_engine.retrieve(_COLLECTION, list(id_map))
-    except CollectionNotFoundError:
-        return  # collection never created (no edges ever indexed) — nothing to move
+    for id_chunk in _chunk_map(id_map):
+        try:
+            rows = await context.vector_engine.retrieve(_COLLECTION, list(id_chunk))
+        except CollectionNotFoundError:
+            return  # collection never created (no edges ever indexed) — nothing to move
 
-    new_points = []
-    migrated_old_ids = []
-    for row in rows:
-        old_id = str(row.id)
-        new_id = id_map.get(old_id)
-        if new_id is None:
-            continue
-        payload = dict(row.payload or {})
-        new_points.append(
-            RekeyedPoint(
-                id=UUID(new_id),
-                text=payload.get("text") or text_by_old[old_id],
-                belongs_to_set=payload.get("belongs_to_set") or [],
+        new_points = []
+        migrated_old_ids = []
+        for row in rows:
+            old_id = str(row.id)
+            new_id = id_chunk.get(old_id)
+            if new_id is None:
+                continue
+            payload = dict(row.payload or {})
+            new_points.append(
+                RekeyedPoint(
+                    id=UUID(new_id),
+                    text=payload.get("text") or text_by_old[old_id],
+                    belongs_to_set=payload.get("belongs_to_set") or [],
+                )
             )
-        )
-        migrated_old_ids.append(old_id)
+            migrated_old_ids.append(old_id)
 
-    if new_points:
-        await context.vector_engine.index_data_points(_COLLECTION_KIND, _INDEX_FIELD, new_points)
-        await context.vector_engine.delete_data_points(_COLLECTION, migrated_old_ids)
+        if new_points:
+            await context.vector_engine.index_data_points(_COLLECTION_KIND, _INDEX_FIELD, new_points)
+            await context.vector_engine.delete_data_points(_COLLECTION, migrated_old_ids)
 
 
 async def migrate(context: MigrationContext) -> None:
