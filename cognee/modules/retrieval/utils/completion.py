@@ -43,6 +43,10 @@ def _get_search_llm_override():
                         extra={"value_type": type(extra_options).__name__},
                     )
 
+        # BAML's override path requires one JSON response body. Do not allow
+        # SEARCH_LLM_ARGS to re-enable SSE after merging custom options.
+        options["stream"] = False
+
         return {
             "model": search_model,
             "endpoint": search_endpoint,

@@ -125,6 +125,10 @@ services:
   frontend:
     container_name: frontend
     restart: always
+    env_file:
+      - path: ./cognee-frontend/.env.template
+      - path: ./cognee-frontend/.env
+        required: false
     environment:
       - NEXT_PUBLIC_BACKEND_API_URL=${NEXT_PUBLIC_BACKEND_API_URL:-http://localhost:8000}
       # Browser-side URL for users opening the UI from another Tailnet device.
@@ -140,7 +144,6 @@ services:
     volumes:
       - ./cognee-frontend/src:/app/src
       - ./cognee-frontend/public:/app/public
-      - ./cognee-frontend/.env:/app/.env
     ports:
       - "127.0.0.1:3005:3000"
       # - 9229:9229 # Debugging
