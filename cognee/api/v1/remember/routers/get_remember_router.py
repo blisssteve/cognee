@@ -1,12 +1,13 @@
 import json
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi import Form, File, UploadFile as UF, Depends
 from typing import Any, List, Optional, Union, Literal, Annotated
 from pydantic import AliasChoices, BaseModel, Field, WithJsonSchema
+from cognee.infrastructure.llm.exceptions import LLMPaymentRequiredError
 
 from cognee.memory import QAEntry, TraceEntry, FeedbackEntry, SkillRunEntry
 from cognee.modules.users.models import User
@@ -375,6 +376,11 @@ def get_remember_router() -> APIRouter:
                 )
 
             return jsonable_encoder(result.to_dict())
+        except LLMPaymentRequiredError as error:
+            return JSONResponse(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                content={"error": "Token budget exhausted", "detail": str(error)},
+            )
         except ValueError as error:
             logger.error("Remember endpoint validation error: %s", error, exc_info=True)
             return JSONResponse(

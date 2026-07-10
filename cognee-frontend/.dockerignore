@@ -20,3 +20,6 @@ yarn-error.log*
 .gitignore
 .vscode
 .idea
+
+# Legacy ignored local helpers; they reference removed pre-sync graph types.
+src/lib

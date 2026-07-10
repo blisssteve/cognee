@@ -1,7 +1,10 @@
-import os
 import asyncio
+import json
+import logging
+import os
 from typing import Any, List, Optional, Tuple, Type
 from cognee.infrastructure.llm.LLMGateway import LLMGateway
+from cognee.infrastructure.llm.pipeline_stage import pipeline_stage
 from cognee.infrastructure.llm.prompts import render_prompt, read_query_prompt
 from cognee.modules.observability import new_span, COGNEE_RESULT_SUMMARY
 
@@ -11,12 +14,40 @@ def _get_search_llm_override():
     search_model = os.environ.get("SEARCH_LLM_MODEL")
     search_endpoint = os.environ.get("SEARCH_LLM_ENDPOINT")
     search_api_key = os.environ.get("SEARCH_LLM_API_KEY")
+    search_args = os.environ.get("SEARCH_LLM_ARGS")
 
     if search_model and search_endpoint and search_api_key:
+        options = {
+            "model": search_model,
+            "base_url": search_endpoint,
+            "api_key": search_api_key,
+            # BAML's non-streaming OpenAI call path expects one JSON response body.
+            # Some OpenAI-compatible routers default to SSE if stream is omitted.
+            "stream": False,
+        }
+
+        if search_args:
+            try:
+                extra_options = json.loads(search_args)
+            except json.JSONDecodeError as error:
+                logging.getLogger(__name__).warning(
+                    "Ignoring invalid SEARCH_LLM_ARGS JSON",
+                    extra={"error_type": type(error).__name__},
+                )
+            else:
+                if isinstance(extra_options, dict):
+                    options.update(extra_options)
+                else:
+                    logging.getLogger(__name__).warning(
+                        "Ignoring SEARCH_LLM_ARGS because it is not a JSON object",
+                        extra={"value_type": type(extra_options).__name__},
+                    )
+
         return {
             "model": search_model,
             "endpoint": search_endpoint,
             "api_key": search_api_key,
+            "options": options,
         }
     return None
 
@@ -43,11 +74,7 @@ async def _generate_completion_with_override(
         registry.add_llm_client(
             name="search_client",
             provider="openai",
-            options={
-                "model": override_config["model"],
-                "base_url": override_config["endpoint"],
-                "api_key": override_config["api_key"],
-            },
+            options=override_config["options"],
         )
         registry.set_primary("search_client")
 
@@ -65,9 +92,11 @@ async def _generate_completion_with_override(
             return str(result.text)
         return response_model.model_validate(result.dict())
     except Exception as e:
-        # Fall back to default on error
-        import logging
-        logging.getLogger(__name__).warning(f"Search LLM override failed, using default: {e}")
+        # Fall back to default on error without dumping the full prompt/context into logs.
+        logging.getLogger(__name__).warning(
+            "Search LLM override failed, using default",
+            extra={"error_type": type(e).__name__},
+        )
         return await LLMGateway.acreate_structured_output(
             text_input=text_input,
             system_prompt=system_prompt,
@@ -92,30 +121,31 @@ async def generate_completion(
     if conversation_history:
         system_prompt = conversation_history + "\nTASK:" + system_prompt
 
-    with new_span("cognee.llm.completion") as span:
-        span.set_attribute("cognee.llm.prompt_path", system_prompt_path)
-        span.set_attribute("cognee.llm.context_length", len(context))
-        span.set_attribute("cognee.llm.query_length", len(query))
-        
-        override_config = _get_search_llm_override()
-        if override_config:
-            result = await _generate_completion_with_override(
-                text_input=user_prompt,
-                system_prompt=system_prompt,
-                response_model=response_model,
-                override_config=override_config,
-            )
-        else:
-            result = await LLMGateway.acreate_structured_output(
-                text_input=user_prompt,
-                system_prompt=system_prompt,
-                response_model=response_model,
-            )
-            
-        if isinstance(result, str):
-            span.set_attribute("cognee.llm.response_length", len(result))
-        span.set_attribute(COGNEE_RESULT_SUMMARY, "LLM completion generated")
-        return result
+    with pipeline_stage("query"):
+        with new_span("cognee.llm.completion") as span:
+            span.set_attribute("cognee.llm.prompt_path", system_prompt_path)
+            span.set_attribute("cognee.llm.context_length", len(context))
+            span.set_attribute("cognee.llm.query_length", len(query))
+
+            override_config = _get_search_llm_override()
+            if override_config:
+                result = await _generate_completion_with_override(
+                    text_input=user_prompt,
+                    system_prompt=system_prompt,
+                    response_model=response_model,
+                    override_config=override_config,
+                )
+            else:
+                result = await LLMGateway.acreate_structured_output(
+                    text_input=user_prompt,
+                    system_prompt=system_prompt,
+                    response_model=response_model,
+                )
+
+            if isinstance(result, str):
+                span.set_attribute("cognee.llm.response_length", len(result))
+            span.set_attribute(COGNEE_RESULT_SUMMARY, "LLM completion generated")
+            return result
 
 
 async def generate_completion_batch(
