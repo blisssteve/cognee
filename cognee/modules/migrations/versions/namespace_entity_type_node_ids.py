@@ -776,13 +776,36 @@ async def _restore_edge_provenance(graph_engine, edge: EdgeIdentity, snapshot) -
     )
 
 
+async def _restore_collapsed_edge_provenance(
+    graph_engine,
+    new_edge: EdgeIdentity,
+    old_edges: list[EdgeIdentity],
+    edge_snapshots: dict,
+) -> None:
+    """Union provenance when multiple source edges collapse onto one MERGE key."""
+    source_ref_keys = []
+    source_run_refs = []
+    for old_edge in old_edges:
+        snapshot = edge_snapshots.get(old_edge)
+        if snapshot is None:
+            continue
+        source_ref_keys.extend(snapshot.source_ref_keys)
+        source_run_refs.extend(snapshot.source_run_refs)
+
+    if not source_ref_keys:
+        return
+    await _attach_preserved_provenance(
+        lambda refs, run_id: graph_engine.attach_edge_source_refs([new_edge], refs, run_id),
+        list(dict.fromkeys(source_ref_keys)),
+        list(dict.fromkeys(source_run_refs)),
+    )
+
+
 async def _migrate_graph(graph_engine, id_map: dict, properties_by_id: dict, edges: list) -> int:
     """Remap old-scheme node ids (and their edges) in the graph database."""
     node_snapshots, edge_snapshots = await _snapshot_graph_provenance(
         graph_engine, list(id_map.keys()), edges
     )
-    inverse_id_map = {new_id: old_id for old_id, new_id in id_map.items()}
-
     # 1) Create the remapped nodes (new IDs, all original properties preserved).
     new_nodes = [
         _make_node({**properties_by_id[old_id], "id": new_id}) for old_id, new_id in id_map.items()
@@ -797,6 +820,7 @@ async def _migrate_graph(graph_engine, id_map: dict, properties_by_id: dict, edg
     #    unchanged endpoint of a remapped edge is recorded as an "affected
     #    neighbor" (its OTHER edges sit next to the detach-delete in step 3).
     remapped_edges = []
+    old_edges_by_new_identity: dict[EdgeIdentity, list[EdgeIdentity]] = {}
     survivor_edges = []
     affected_neighbors = set()
     for source_id, target_id, relationship_name, edge_properties in edges:
@@ -808,6 +832,10 @@ async def _migrate_graph(graph_engine, id_map: dict, properties_by_id: dict, edg
         new_source = id_map.get(source_id, source_id)
         new_target = id_map.get(target_id, target_id)
         if new_source != source_id or new_target != target_id:
+            new_edge = _edge_identity(new_source, new_target, relationship_name)
+            old_edges_by_new_identity.setdefault(new_edge, []).append(
+                _edge_identity(source_id, target_id, relationship_name)
+            )
             new_properties = dict(edge_properties or {})
             # cognify embeds the endpoint ids INSIDE edge properties
             # (expand_with_nodes_and_edges), and retrieval prefers those over
@@ -828,13 +856,13 @@ async def _migrate_graph(graph_engine, id_map: dict, properties_by_id: dict, edg
         for edge_chunk in _chunks(remapped_edges, _GRAPH_EDGE_CHUNK_SIZE):
             await graph_engine.add_edges(edge_chunk)
         for source_id, target_id, relationship_name, _properties in remapped_edges:
-            old_edge = _edge_identity(
-                inverse_id_map.get(source_id, source_id),
-                inverse_id_map.get(target_id, target_id),
-                relationship_name,
-            )
             new_edge = _edge_identity(source_id, target_id, relationship_name)
-            await _restore_edge_provenance(graph_engine, new_edge, edge_snapshots.get(old_edge))
+            await _restore_collapsed_edge_provenance(
+                graph_engine,
+                new_edge,
+                old_edges_by_new_identity.get(new_edge, []),
+                edge_snapshots,
+            )
 
     # 3) Delete the old nodes. A detach-delete also drops their stale edges,
     #    which we already re-created against the new node IDs above.

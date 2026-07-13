@@ -19,6 +19,7 @@ class _Graph:
     def __init__(self, node_snapshot, edge_snapshot):
         self.node_snapshot = node_snapshot
         self.edge_snapshot = edge_snapshot
+        self.edge_snapshots: dict[EdgeIdentity, SimpleNamespace] | None = None
         self.node_attaches = []
         self.edge_attaches = []
         self.added_nodes = []
@@ -36,6 +37,8 @@ class _Graph:
         return {node_id: self.node_snapshot for node_id in node_ids}
 
     async def get_edge_delete_data(self, edges):
+        if self.edge_snapshots is not None:
+            return {edge: self.edge_snapshots[edge] for edge in edges}
         return {edge: self.edge_snapshot for edge in edges}
 
     async def add_nodes(self, nodes):
@@ -76,6 +79,53 @@ async def test_migrate_graph_preserves_existing_graph_provenance():
     assert graph.node_attaches == [(["new-node"], [source_ref], str(run_id))]
     assert graph.edge_attaches == [
         ([EdgeIdentity("new-node", "chunk", "contains")], [source_ref], str(run_id))
+    ]
+
+
+@pytest.mark.asyncio
+async def test_migrate_graph_unions_provenance_when_old_edges_collapse():
+    dataset_id = uuid4()
+    first_data_id = uuid4()
+    second_data_id = uuid4()
+    first_run_id = uuid4()
+    second_run_id = uuid4()
+    first_ref = make_source_ref_key(dataset_id, first_data_id)
+    second_ref = make_source_ref_key(dataset_id, second_data_id)
+    first_run_ref = make_source_run_ref(first_run_id, first_ref)
+    second_run_ref = make_source_run_ref(second_run_id, second_ref)
+
+    first_old_edge = EdgeIdentity("old-a", "chunk", "contains")
+    second_old_edge = EdgeIdentity("old-b", "chunk", "contains")
+    graph = _Graph(
+        node_snapshot=SimpleNamespace(source_ref_keys=[], source_run_refs=[]), edge_snapshot=None
+    )
+    graph.edge_snapshots = {
+        first_old_edge: SimpleNamespace(
+            source_ref_keys=[first_ref], source_run_refs=[first_run_ref]
+        ),
+        second_old_edge: SimpleNamespace(
+            source_ref_keys=[second_ref], source_run_refs=[second_run_ref]
+        ),
+    }
+
+    remapped = await _migrate_graph(
+        graph,
+        {"old-a": "new-node", "old-b": "new-node"},
+        {
+            "old-a": {"id": "old-a", "name": "Alice", "type": "Entity"},
+            "old-b": {"id": "old-b", "name": "Alice", "type": "EntityType"},
+        },
+        [
+            ("old-a", "chunk", "contains", {"sequence": "first"}),
+            ("old-b", "chunk", "contains", {"sequence": "last"}),
+        ],
+    )
+
+    assert remapped == 1
+    assert graph.added_edges == [("new-node", "chunk", "contains", {"sequence": "last"})]
+    assert graph.edge_attaches == [
+        ([EdgeIdentity("new-node", "chunk", "contains")], [first_ref], str(first_run_id)),
+        ([EdgeIdentity("new-node", "chunk", "contains")], [second_ref], str(second_run_id)),
     ]
 
 
