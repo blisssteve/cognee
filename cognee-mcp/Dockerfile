@@ -34,12 +34,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy pyproject.toml and entrypoint first for better caching
-COPY ./cognee-mcp/pyproject.toml ./cognee-mcp/entrypoint.sh ./
+# Copy dependency metadata and entrypoint first for better caching. Keep the
+# checked-in lock authoritative so a relative `exclude-newer` policy cannot
+# silently select an older Cognee release during the image build.
+COPY ./cognee-mcp/pyproject.toml ./cognee-mcp/uv.lock ./cognee-mcp/entrypoint.sh ./
 
-# Install the project's dependencies (without frozen to allow local file ref)
+# Install the project's locked dependencies.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --no-install-project --no-dev --no-editable
+    uv sync --frozen --no-install-project --no-dev --no-editable
 
 # Then, add the rest of the project source code and install it
 # Installing separately from its dependencies allows layer caching
@@ -54,7 +56,7 @@ COPY ./cognee_db_workers /app/cognee_db_workers
 # reads the bundle from its own neighbor directory inside site-packages.
 COPY --from=app-bundle /build/cognee-mcp/src/app_bundles /app/src/app_bundles
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --no-dev --no-editable
+    uv sync --frozen --no-dev --no-editable
 
 FROM python:3.12-slim-bookworm
 
