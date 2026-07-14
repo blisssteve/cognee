@@ -129,6 +129,21 @@ def get_remember_router() -> APIRouter:
                 "dashboard. Leave empty for a direct add+cognify."
             ),
         ),
+        session_ids: Optional[List[EmptyExampleStr]] = Form(
+            default=None,
+            examples=[[]],
+            description=(
+                "Existing session IDs to bridge during permanent self-improvement. "
+                "Leave empty when no session caches should be bridged."
+            ),
+        ),
+        self_improvement: Optional[bool] = Form(
+            default=True,
+            description=(
+                "Run post-remember self-improvement. Explicit false is preserved for "
+                "SDK-remote callers."
+            ),
+        ),
         node_set: Optional[List[EmptyExampleStr]] = Form(
             default=None,
             examples=[None],
@@ -242,6 +257,10 @@ def get_remember_router() -> APIRouter:
           data is stored in the session cache and bridged into the permanent graph in the
           background; the session is tracked in the sessions dashboard. When omitted,
           data is ingested directly via add + cognify.
+        - **session_ids** (Optional[List[str]]): Existing session caches to bridge during
+          permanent-memory self-improvement.
+        - **self_improvement** (Optional[bool]): Whether to run post-remember improvement;
+          explicit `false` is preserved across remote dispatch.
         - **node_set** (Optional[List[str]]): Node identifiers for graph organisation.
         - **run_in_background** (Optional[bool]): Run the cognify step asynchronously (default: False).
         - **custom_prompt** (Optional[str]): Custom prompt for entity extraction.
@@ -351,6 +370,8 @@ def get_remember_router() -> APIRouter:
                 data,
                 dataset_name=datasetName,
                 session_id=session_id or None,
+                session_ids=[value for value in (session_ids or []) if value] or None,
+                self_improvement=self_improvement is not False,
                 user=user,
                 dataset_id=datasetId if datasetId else None,
                 node_set=[tag for tag in (node_set or []) if tag] or None,

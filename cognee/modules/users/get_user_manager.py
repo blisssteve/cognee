@@ -4,6 +4,7 @@ import json
 import uuid
 import logging
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 from typing import Optional
 from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
@@ -79,10 +80,26 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
                 await session.execute(select(UserApiKey).filter_by(api_key=prepared_api_key))
             ).scalar()
 
-            if user_api_key:
-                user = await self.get(user_api_key.user_id)
+            if not user_api_key:
+                return None
 
-                return user
+            # Resolve the user — with roles/tenants eager-loaded — inside this
+            # same short-lived session. Deliberately NOT calling self.get /
+            # user_db.get: those run on FastAPI Users' request-scoped session,
+            # which would hold its connection idle-in-transaction for the whole
+            # long request and starve the pool.
+            user = (
+                await session.execute(
+                    select(User)
+                    .options(selectinload(User.roles), selectinload(User.tenants))
+                    .where(User.id == user_api_key.user_id)
+                )
+            ).scalar()
+
+            if not user:
+                raise exceptions.UserNotExists()
+
+            return user
 
 
 async def get_user_manager(user_db: SQLAlchemyUserDatabase = Depends(get_user_db)):

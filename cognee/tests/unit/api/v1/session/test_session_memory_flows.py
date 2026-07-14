@@ -91,6 +91,43 @@ async def test_remember_passes_session_ids_to_improve():
 
 
 @pytest.mark.asyncio
+async def test_remember_remote_dispatch_forwards_self_improvement_and_plural_session_ids(
+    monkeypatch,
+):
+    """Remote remember keeps public controls instead of silently dropping them."""
+    from cognee.api.v1.remember.remember import remember
+    from cognee.api.v1.serve import state
+
+    captured = {}
+
+    class FakeRemote:
+        async def remember(self, data, dataset_name, **kwargs):
+            captured["data"] = data
+            captured["dataset_name"] = dataset_name
+            captured.update(kwargs)
+            return {"status": "completed"}
+
+    monkeypatch.setattr(state, "get_remote_client", lambda: FakeRemote())
+
+    result = await remember(
+        "remote data",
+        dataset_name="remote-dataset",
+        session_id="current-session",
+        run_in_background=True,
+        self_improvement=False,
+        session_ids=["session-a", "session-b"],
+    )
+
+    assert result == {"status": "completed"}
+    assert captured["data"] == "remote data"
+    assert captured["dataset_name"] == "remote-dataset"
+    assert captured["session_id"] == "current-session"
+    assert captured["run_in_background"] is True
+    assert captured["self_improvement"] is False
+    assert captured["session_ids"] == ["session-a", "session-b"]
+
+
+@pytest.mark.asyncio
 async def test_remember_dataset_id_only_passes_dataset_id_to_session_improve():
     """DatasetId-only session remember must not call improve(dataset=None)."""
     improve_calls = []
@@ -107,6 +144,7 @@ async def test_remember_dataset_id_only_passes_dataset_id_to_session_improve():
     mock_sm.add_qa = AsyncMock()
 
     with (
+        _patch_remember_startup(),
         patch.object(_pkg_improve, "improve", mock_improve),
         patch(
             "cognee.modules.users.methods.get_default_user",
@@ -127,11 +165,12 @@ async def test_remember_dataset_id_only_passes_dataset_id_to_session_improve():
             dataset_id=dataset_id,
             session_id="s1",
             self_improvement=True,
+            session_ids=["prior-session", "s1"],
         )
         await result._task
 
     assert len(improve_calls) == 1
-    assert improve_calls[0]["session_ids"] == ["s1"]
+    assert improve_calls[0]["session_ids"] == ["prior-session", "s1"]
     assert improve_calls[0]["dataset"] == dataset_id
     assert "user" not in improve_calls[0]
 
@@ -147,10 +186,13 @@ async def test_remember_dataset_id_only_passes_dataset_id_to_permanent_improve()
 
     mock_user = MagicMock()
     mock_user.id = "u1"
+    add_mock = AsyncMock()
+    cognify_mock = AsyncMock(return_value={"status": "ok"})
 
     with (
-        patch("cognee.api.v1.add.add", AsyncMock()),
-        patch("cognee.api.v1.cognify.cognify", AsyncMock(return_value={"status": "ok"})),
+        _patch_remember_startup(),
+        patch("cognee.api.v1.add.add", add_mock),
+        patch("cognee.api.v1.cognify.cognify", cognify_mock),
         patch.object(_pkg_improve, "improve", mock_improve),
         patch(
             "cognee.modules.users.methods.get_default_user",
@@ -168,6 +210,11 @@ async def test_remember_dataset_id_only_passes_dataset_id_to_permanent_improve()
             session_ids=["s1", "s2"],
         )
 
+    add_mock.assert_awaited_once()
+    assert add_mock.await_args is not None
+    assert cognify_mock.await_args is not None
+    assert add_mock.await_args.kwargs["dataset_id"] == dataset_id
+    assert cognify_mock.await_args.kwargs["datasets"] == [dataset_id]
     assert len(improve_calls) == 1
     assert improve_calls[0]["session_ids"] == ["s1", "s2"]
     assert improve_calls[0]["dataset"] == dataset_id

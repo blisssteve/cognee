@@ -127,7 +127,15 @@ async def improve(
 
         client = get_remote_client()
         if client is not None:
-            return await client.improve(dataset, node_name=node_name, **kwargs)
+            return await client.improve(
+                dataset,
+                run_in_background=run_in_background,
+                node_name=node_name,
+                session_ids=session_ids,
+                build_global_context_index=build_global_context_index,
+                build_truth_subspace=build_truth_subspace,
+                **kwargs,
+            )
 
         from cognee.modules.users.methods import get_default_user
 

@@ -1,6 +1,7 @@
 """Remote HTTP client that proxies V2 operations to a Cognee Cloud instance."""
 
 import io
+import json
 from pathlib import Path
 from typing import Any, Optional
 from uuid import UUID
@@ -12,11 +13,51 @@ from cognee.shared.logging_utils import get_logger
 logger = get_logger("serve.cloud_client")
 
 
+def _as_str_list(value: Any) -> list[str]:
+    """Coerce a scalar/list form value into a list of non-empty strings.
+
+    Lets callers pass either ``"tag"`` or ``["a", "b"]`` (and tolerate falsy
+    values) without each call site repeating the normalisation.
+    """
+    if not value:
+        return []
+    if isinstance(value, (str, bytes)):
+        items = [value]
+    else:
+        items = list(value)
+    return [str(item) for item in items if item]
+
+
+def _as_dataset_id(dataset: Any) -> Optional[str]:
+    """Return a canonical UUID string if ``dataset`` is a UUID or UUID string.
+
+    A plain dataset name (``"main_dataset"``) fails UUID parsing and returns
+    None so the caller falls back to routing by name.
+    """
+    if isinstance(dataset, UUID):
+        return str(dataset)
+    if isinstance(dataset, str):
+        try:
+            return str(UUID(dataset))
+        except (ValueError, AttributeError):
+            return None
+    return None
+
+
 class CloudClient:
     """Async HTTP client for a remote Cognee Cloud tenant instance.
 
-    All requests use ``X-Api-Key`` for authentication, matching the
-    SaaS backend's API key auth backend.
+    Authentication is chosen by the shape of ``api_key``:
+
+    * JWT-like (``header.payload.signature``) -> HTTP Bearer authentication
+    * Opaque key -> ``X-Api-Key`` (the SaaS API-key auth backend)
+    * Empty/None -> no auth header (for local, auth-free deployments)
+
+    V2 operations forward the same routing fields the Hermes plugin and the
+    server routers expect: ``datasetId`` preference over ``datasetName``,
+    repeated ``node_set`` / ``ontology_key`` form fields, ``graph_model``
+    JSON, explicit boolean ``run_in_background``, and explicit
+    ``only_context``.
     """
 
     def __init__(self, service_url: str, api_key: str):
@@ -32,10 +73,31 @@ class CloudClient:
     # bounded instead. Applied per-request, only to archive uploads.
     UPLOAD_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=300)
 
+    @staticmethod
+    def _is_jwt_like(token: Optional[str]) -> bool:
+        """True for a JWS-shaped token (three non-empty dot-separated segments).
+
+        Stricter than the Hermes plugin's ``"." in token`` heuristic — a real
+        signed JWT always has exactly two dots; opaque keys (UUIDs, random
+        hex/base64) never do. Align here if a future opaque key format uses dots.
+        """
+        if not token:
+            return False
+        parts = token.split(".")
+        return len(parts) == 3 and all(parts)
+
+    def _auth_headers(self) -> dict:
+        """Resolve the auth header for this client's key, or ``{}`` when empty."""
+        if not self.api_key:
+            return {}
+        if self._is_jwt_like(self.api_key):
+            return {"Authorization": f"Bearer {self.api_key}"}
+        return {"X-Api-Key": self.api_key}
+
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
-                headers={"X-Api-Key": self.api_key},
+                headers=self._auth_headers(),
                 timeout=self.DEFAULT_TIMEOUT,
             )
         return self._session
@@ -61,12 +123,27 @@ class CloudClient:
         session = await self._get_session()
 
         form = aiohttp.FormData()
-        form.add_field("datasetName", dataset_name)
+        # datasetId takes precedence over datasetName (UUID-pinned routing);
+        # the server requires at least one of them.
+        dataset_id = kwargs.get("dataset_id")
+        if dataset_id:
+            form.add_field("datasetId", str(dataset_id))
+        else:
+            form.add_field("datasetName", dataset_name)
 
         if kwargs.get("session_id"):
             form.add_field("session_id", kwargs["session_id"])
-        if kwargs.get("run_in_background"):
-            form.add_field("run_in_background", "true")
+        # ``remember`` is multipart/form-data (not JSON). Preserve the public
+        # controls using scalar boolean text and repeated list fields, matching
+        # the endpoint's form conventions for scalar and List[str] values.
+        if kwargs.get("self_improvement") is not None:
+            form.add_field("self_improvement", str(bool(kwargs["self_improvement"])).lower())
+        for remembered_session_id in _as_str_list(kwargs.get("session_ids")):
+            form.add_field("session_ids", remembered_session_id)
+        # Forward explicitly so the server honours the caller's choice, not its
+        # own default — False must round-trip as "false", not be omitted.
+        if kwargs.get("run_in_background") is not None:
+            form.add_field("run_in_background", str(bool(kwargs["run_in_background"])).lower())
         if kwargs.get("custom_prompt"):
             form.add_field("custom_prompt", kwargs["custom_prompt"])
         if kwargs.get("chunk_size") is not None:
@@ -78,6 +155,28 @@ class CloudClient:
             form.add_field("content_type", str(content_type_kw))
         if kwargs.get("import_mode") is not None:
             form.add_field("import_mode", str(kwargs["import_mode"]))
+
+        # Repeated Form fields — one part per tag/key. The server reads these
+        # as List[str]. node_set tags extracted entities into named sets;
+        # ontology_key grounds extraction in previously uploaded ontologies.
+        for tag in _as_str_list(kwargs.get("node_set")):
+            form.add_field("node_set", tag)
+
+        # ontology_key may arrive directly, as ontology_keys, or nested in a
+        # config dict the caller built from ontology registration results.
+        ontology_keys = kwargs.get("ontology_key") or kwargs.get("ontology_keys")
+        if not ontology_keys:
+            config = kwargs.get("config")
+            if isinstance(config, dict):
+                ontology_keys = config.get("ontology_config", {}).get("ontology_keys")
+        for key in _as_str_list(ontology_keys):
+            form.add_field("ontology_key", key)
+
+        graph_model = kwargs.get("graph_model")
+        if graph_model is not None:
+            if not isinstance(graph_model, str):
+                graph_model = json.dumps(graph_model)
+            form.add_field("graph_model", graph_model)
 
         # Skills are local SKILL.md files. The server's add_skills() reads
         # paths from its own filesystem — sending the path string verbatim
@@ -189,8 +288,10 @@ class CloudClient:
             payload["system_prompt"] = kwargs["system_prompt"]
         if kwargs.get("node_name"):
             payload["node_name"] = kwargs["node_name"]
-        if kwargs.get("only_context"):
-            payload["only_context"] = kwargs["only_context"]
+        # Forward only_context even when False so the caller's explicit
+        # narrowing/widening is honoured server-side instead of the DTO default.
+        if kwargs.get("only_context") is not None:
+            payload["only_context"] = bool(kwargs["only_context"])
         if kwargs.get("verbose"):
             payload["verbose"] = kwargs["verbose"]
         if kwargs.get("session_id"):
@@ -216,14 +317,31 @@ class CloudClient:
         session = await self._get_session()
 
         payload = {}
-        if isinstance(dataset, UUID):
-            payload["dataset_id"] = str(dataset)
+        # A UUID or UUID string pins the dataset by id (resolves ambiguous
+        # duplicate names); anything else is treated as a dataset name.
+        dataset_id = _as_dataset_id(dataset)
+        if dataset_id:
+            payload["dataset_id"] = dataset_id
         else:
             payload["dataset_name"] = str(dataset)
-        if kwargs.get("run_in_background"):
-            payload["run_in_background"] = True
-        if kwargs.get("node_name"):
+        # Match ImprovePayloadDTO exactly. Empty lists and empty data are
+        # meaningful caller choices, so test for None rather than truthiness.
+        if kwargs.get("extraction_tasks") is not None:
+            payload["extraction_tasks"] = kwargs["extraction_tasks"]
+        if kwargs.get("enrichment_tasks") is not None:
+            payload["enrichment_tasks"] = kwargs["enrichment_tasks"]
+        if kwargs.get("data") is not None:
+            payload["data"] = kwargs["data"]
+        if kwargs.get("session_ids") is not None:
+            payload["session_ids"] = kwargs["session_ids"]
+        if kwargs.get("run_in_background") is not None:
+            payload["run_in_background"] = bool(kwargs["run_in_background"])
+        if kwargs.get("node_name") is not None:
             payload["node_name"] = kwargs["node_name"]
+        if kwargs.get("build_global_context_index") is not None:
+            payload["build_global_context_index"] = bool(kwargs["build_global_context_index"])
+        if kwargs.get("build_truth_subspace") is not None:
+            payload["build_truth_subspace"] = bool(kwargs["build_truth_subspace"])
 
         async with session.post(
             f"{self.service_url}/api/v1/improve",

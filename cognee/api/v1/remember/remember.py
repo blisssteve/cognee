@@ -871,6 +871,8 @@ async def _remember_inner(
             chunk_size=chunk_size,
             custom_prompt=custom_prompt,
             run_in_background=run_in_background,
+            self_improvement=self_improvement,
+            session_ids=session_ids,
             **kwargs,
         )
 
@@ -1047,11 +1049,13 @@ async def _remember_inner(
     if remaining:
         raise TypeError(f"Unexpected keyword arguments: {', '.join(remaining)}")
 
-    # Keep dataset_id in add_kwargs so add() can resolve UUID-only remember requests.
-    # Previously this popped dataset_id for local bookkeeping, then called add()
-    # with dataset_name=None and no dataset_id, causing it to fall back to all
-    # writable datasets and crash on legacy NULL-named datasets.
-    dataset_id = add_kwargs.get("dataset_id") or shared_kwargs.get("dataset_id")
+    # Extract dataset_id for local bookkeeping and pass it explicitly to add()
+    # exactly once below. It must not remain in add_kwargs as that would produce
+    # duplicate keyword arguments; it also must not be discarded because a
+    # UUID-only remember request cannot safely fall back to name resolution.
+    dataset_id = add_kwargs.pop("dataset_id", None)
+    if dataset_id is None:
+        dataset_id = shared_kwargs.pop("dataset_id", None)
     dataset_ref = dataset_id if dataset_id is not None else dataset_name
 
     # Ensure database is initialized (same as add() does internally).
@@ -1071,6 +1075,9 @@ async def _remember_inner(
     # Session memory: store in session cache, then optionally bridge to graph
     if session_id:
         await _add_to_session(session_id, data, user)
+        improve_session_ids = list(
+            dict.fromkeys(value for value in [*(session_ids or []), session_id] if value)
+        )
         result = RememberResult(
             status="session_stored",
             dataset_name=dataset_name,
@@ -1092,7 +1099,7 @@ async def _remember_inner(
                     # Let improve() fetch a fresh session-bound user instead.
                     await improve(
                         dataset=dataset_ref,
-                        session_ids=[session_id],
+                        session_ids=improve_session_ids,
                     )
                     logger.info("remember: session '%s' bridged to permanent graph", session_id)
                 except Exception as exc:

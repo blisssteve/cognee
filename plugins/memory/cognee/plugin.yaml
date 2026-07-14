@@ -1,0 +1,16 @@
+name: cognee
+version: 0.2.0
+description: >
+  Cognee knowledge graph memory provider for Hermes Agent. Stores selected
+  conversation turns and explicit memory writes in Cognee with session-aware
+  recall and graph enrichment.
+hooks:
+  - system_prompt_block
+  - prefetch
+  - queue_prefetch
+  - sync_turn
+  - on_session_end
+  - on_session_switch
+  - on_pre_compress
+  - on_memory_write
+  - on_delegation

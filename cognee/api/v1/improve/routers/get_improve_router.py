@@ -27,6 +27,7 @@ class ImprovePayloadDTO(InDTO):
     node_name: Optional[List[str]] = Field(default=None, examples=[[]])
     run_in_background: Optional[bool] = Field(default=False)
     build_global_context_index: Optional[bool] = Field(default=False)
+    build_truth_subspace: Optional[bool] = Field(default=False)
     # Session IDs to bridge into the permanent graph. When set, improve
     # runs the full session pipeline (feedback weights + QA persist +
     # trace-step persist + graph→session sync) in addition to the
@@ -55,6 +56,7 @@ def get_improve_router() -> APIRouter:
         - **node_name** (Optional[List[str]]): Filter to specific named entities.
         - **run_in_background** (Optional[bool]): Run asynchronously (default: False).
         - **build_global_context_index** (Optional[bool]): Build the global context index after enrichment (default: False).
+        - **build_truth_subspace** (Optional[bool]): Build the truth subspace from distilled session learnings (default: False).
 
         Either dataset_name or dataset_id must be provided.
 
@@ -88,6 +90,7 @@ def get_improve_router() -> APIRouter:
                 node_name=payload.node_name,
                 session_ids=payload.session_ids,
                 build_global_context_index=payload.build_global_context_index,
+                build_truth_subspace=payload.build_truth_subspace,
                 user=user,
                 run_in_background=payload.run_in_background,
             )
