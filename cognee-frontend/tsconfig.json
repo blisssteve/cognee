@@ -39,6 +39,7 @@
     "node_modules",
     "scripts",
     "cognee-backend",
-    "src/lib"
+    "src/lib",
+    "src/**/__tests__/**"
   ]
 }

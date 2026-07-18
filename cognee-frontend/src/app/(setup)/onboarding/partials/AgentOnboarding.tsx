@@ -20,7 +20,7 @@ const CONNECT_STEP = 3;
 export function AgentOnboarding({ agent, serviceUrl, apiKey, cogniInstance, onRestart }: {
   agent: "claude-code" | "codex";
   serviceUrl: string | null;
-  apiKey: string;
+  apiKey: string | null;
   cogniInstance: ReturnType<typeof useCogniInstance>["cogniInstance"];
   onRestart: () => void;
 }) {
