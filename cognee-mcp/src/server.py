@@ -258,7 +258,9 @@ async def cognee_add_developer_rules(
                 model = None
                 if graph_model_file and graph_model_name:
                     if cognee_client.use_api:
-                        logger.warning("Custom graph models are not supported in API mode, ignoring.")
+                        logger.warning(
+                            "Custom graph models are not supported in API mode, ignoring."
+                        )
                     else:
                         model = load_class(graph_model_file, graph_model_name)
 
@@ -1456,6 +1458,7 @@ async def get_developer_rules() -> list:
 
     Returns a list of developer rules extracted from coding interactions.
     """
+
     async def fetch_rules_from_cognee() -> str:
         with redirect_stdout(sys.stderr):
             if cognee_client.use_api:
