@@ -131,6 +131,7 @@ def get_skills_router() -> APIRouter:
             logger.error("ingest skill failed: %s", exc, exc_info=True)
             return JSONResponse(status_code=409, content={"error": "Failed to ingest skill"})
 
+    @router.get("", response_model=list[SkillListItem], include_in_schema=False)
     @router.get(
         "/",
         response_model=list[SkillListItem],
