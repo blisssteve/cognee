@@ -617,6 +617,10 @@ def _safe_session_component(value: str) -> str:
     """Trim and restrict a session-id component to [A-Za-z0-9-_.], capped at 120 chars.
 
     Ordinary UUIDs pass through unchanged (hex + hyphens are all allowed).
+    Matches the convention used by the other Cognee integrations
+    (``_sanitize_session_key`` in claude-code/codex, ``sanitizeSessionKey`` in
+    openclaw): keep alphanumerics plus ``-`` ``_`` ``.``, replace others with
+    ``_``, trim trailing/leading ``.``/``_``, and cap the length at 120.
     """
     cleaned = _SESSION_SAFE_RE.sub("_", str(value or "").strip())
     return cleaned.strip("._")[:_MAX_SESSION_COMPONENT] or "session"
@@ -2667,3 +2671,19 @@ class CogneeMemoryProvider(MemoryProvider):
             return combined
         except Exception:
             return str(results) if not as_reference_block else ""
+
+
+# ---------------------------------------------------------------------------
+# Entry point (pip / `hermes_agent.plugins`)
+# ---------------------------------------------------------------------------
+#
+# Upstream's `cognee-integration-hermes-agent` package registers the provider
+# through a pip entry point (`hermes_agent.plugins`). The local plugin is
+# normally activated via the profile-scoped symlink
+# (`~/.hermes/profiles/<profile>/plugins/cognee -> plugins/memory/cognee`), but
+# this entry point lets the same package be activated by a plain
+# `pip install -e .` + `hermes memory setup` flow as well. Both paths converge on
+# the same CogneeMemoryProvider.
+def register(ctx) -> None:
+    """Pip entry-point registration hook for Hermes Agent."""
+    ctx.register_memory_provider(CogneeMemoryProvider())
