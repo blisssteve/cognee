@@ -131,6 +131,8 @@ class CloudClient:
         else:
             form.add_field("datasetName", dataset_name)
 
+        if kwargs.get("dataset_id"):
+            form.add_field("datasetId", str(kwargs["dataset_id"]))
         if kwargs.get("session_id"):
             form.add_field("session_id", kwargs["session_id"])
         # ``remember`` is multipart/form-data (not JSON). Preserve the public

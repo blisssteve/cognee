@@ -91,10 +91,10 @@ async def test_remember_passes_session_ids_to_improve():
 
 
 @pytest.mark.asyncio
-async def test_remember_remote_dispatch_forwards_self_improvement_and_plural_session_ids(
+async def test_remember_remote_dispatch_uses_official_minimal_kwargs(
     monkeypatch,
 ):
-    """Remote remember keeps public controls instead of silently dropping them."""
+    """Remote remember forwards the official upstream kwargs only."""
     from cognee.api.v1.remember.remember import remember
     from cognee.api.v1.serve import state
 
@@ -123,13 +123,13 @@ async def test_remember_remote_dispatch_forwards_self_improvement_and_plural_ses
     assert captured["dataset_name"] == "remote-dataset"
     assert captured["session_id"] == "current-session"
     assert captured["run_in_background"] is True
-    assert captured["self_improvement"] is False
-    assert captured["session_ids"] == ["session-a", "session-b"]
+    assert "self_improvement" not in captured
+    assert "session_ids" not in captured
 
 
 @pytest.mark.asyncio
 async def test_remember_dataset_id_only_passes_dataset_id_to_session_improve():
-    """DatasetId-only session remember must not call improve(dataset=None)."""
+    """Official session remember improves only the current session by dataset UUID."""
     improve_calls = []
     dataset_id = UUID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
 
@@ -170,9 +170,9 @@ async def test_remember_dataset_id_only_passes_dataset_id_to_session_improve():
         await result._task
 
     assert len(improve_calls) == 1
-    assert improve_calls[0]["session_ids"] == ["prior-session", "s1"]
+    assert improve_calls[0]["session_ids"] == ["s1"]
     assert improve_calls[0]["dataset"] == dataset_id
-    assert "user" not in improve_calls[0]
+    assert improve_calls[0]["user"] is mock_user
 
 
 @pytest.mark.asyncio
@@ -218,7 +218,7 @@ async def test_remember_dataset_id_only_passes_dataset_id_to_permanent_improve()
     assert len(improve_calls) == 1
     assert improve_calls[0]["session_ids"] == ["s1", "s2"]
     assert improve_calls[0]["dataset"] == dataset_id
-    assert "user" not in improve_calls[0]
+    assert improve_calls[0]["user"] is mock_user
 
 
 @pytest.mark.asyncio
@@ -467,6 +467,11 @@ class TestRememberResult:
                 _mod_sm,
                 "get_session_manager",
                 return_value=mock_sm,
+            ),
+            patch.object(
+                _get_remember_module(),
+                "resolve_authorized_user_datasets",
+                AsyncMock(return_value=(mock_user, "")),
             ),
         ):
             from cognee.api.v1.remember.remember import RememberResult, remember

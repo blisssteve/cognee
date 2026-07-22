@@ -454,12 +454,9 @@ class CogneeAPIClient:
     ):
         if not session_id:
             raise ValueError("session_id is required for typed memory entries")
-        dataset_id = kwargs.get("dataset_id")
-        payload = {"entry": entry, "session_id": session_id}
-        if dataset_id:
-            payload["dataset_id"] = dataset_id
-        else:
-            payload["dataset_name"] = dataset_name
+        # Official Cognee remember(entry=...) is dataset-name based; dataset_id
+        # is intentionally unsupported for typed memory entries.
+        payload = {"entry": entry, "session_id": session_id, "dataset_name": dataset_name}
         return await self._request(
             "post", f"{self.api_url}/api/v1/remember/entry", json=payload, headers=self._headers()
         )

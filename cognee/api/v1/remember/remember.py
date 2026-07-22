@@ -45,7 +45,6 @@ class RememberKwargs(TypedDict, total=False):
 
     graph_model: Any
     node_set: List[str]
-    dataset_id: UUID
     preferred_loaders: list
     incremental_loading: bool
     data_cache: bool
@@ -71,7 +70,6 @@ class RememberKwargs(TypedDict, total=False):
 # Kept in sync with RememberKwargs above and the add()/cognify() signatures.
 _ADD_ONLY = frozenset(
     {
-        "dataset_id",
         "node_set",
         "preferred_loaders",
         "importance_weight",
@@ -181,7 +179,6 @@ async def _remember_entry(
     *,
     dataset_name: str,
     session_id: Optional[str],
-    dataset_id: Optional[UUID] = None,
     user,
     skill_improvement: Optional[dict[str, Any]] = None,
 ) -> "RememberResult":
@@ -197,7 +194,6 @@ async def _remember_entry(
         payload = await client.remember_entry(
             entry,
             dataset_name=dataset_name,
-            dataset_id=dataset_id,
             session_id=session_id,
             skill_improvement=skill_improvement,
         )
@@ -223,7 +219,6 @@ async def _remember_entry(
     return await _dispatch_session_entry(
         entry,
         dataset_name=dataset_name,
-        dataset_id=dataset_id,
         session_id=session_id,
         user=user,
         skill_improvement=skill_improvement,
@@ -235,7 +230,6 @@ async def _dispatch_session_entry(
     *,
     dataset_name: str,
     session_id: Optional[str],
-    dataset_id: Optional[UUID] = None,
     user,
     skill_improvement: Optional[dict[str, Any]] = None,
 ) -> "RememberResult":
@@ -252,7 +246,6 @@ async def _dispatch_session_entry(
         run, dataset = await remember_skill_run_entry(
             entry,
             dataset_name=dataset_name,
-            dataset_id=dataset_id,
             session_id=session_id,
             user=user,
         )
@@ -321,24 +314,17 @@ async def _dispatch_session_entry(
     # (e.g. the dashboard listing) can't match the session via granted
     # dataset reads. We backfill via ensure_and_touch_session, which
     # upserts the row and only sets dataset_id when currently null.
-    resolved_dataset: Optional[UUID] = None
     try:
         from uuid import UUID as _UUID
 
         from cognee.modules.data.methods.get_authorized_dataset import get_authorized_dataset
-        from cognee.modules.data.methods.get_authorized_dataset_by_name import (
-            get_authorized_dataset_by_name,
-        )
         from cognee.modules.session_lifecycle.metrics import ensure_and_touch_session
 
+        resolved_dataset = None
         try:
-            ds = (
-                await get_authorized_dataset(user, dataset_id, "write")
-                if dataset_id
-                else await get_authorized_dataset_by_name(dataset_name, user, "write")
-            )
+            ds = await get_authorized_dataset(user, dataset_name, "write")
             if ds is not None:
-                resolved_dataset = UUID(str(ds.id))
+                resolved_dataset = ds.id
         except Exception:
             # Fall through with None — we still create the session row.
             resolved_dataset = None
@@ -351,11 +337,9 @@ async def _dispatch_session_entry(
     except Exception as exc:
         logger.debug("remember: pre-upsert session_record failed (%s)", exc)
 
-    result_dataset_id = resolved_dataset or dataset_id
     result = RememberResult(
         status="session_stored",
         dataset_name=dataset_name,
-        dataset_id=str(result_dataset_id) if result_dataset_id else None,
         session_ids=[session_id],
     )
     result.elapsed_seconds = time.monotonic() - result._started_at
@@ -585,6 +569,11 @@ class RememberResult:
         # remember() always processes a single dataset, so take the first.
         ds_id, run_info = next(iter(cognify_result.items()))
         self.dataset_id = str(ds_id)
+        # A dataset_id-only call leaves dataset_name at its default; the
+        # pipeline result knows the real name, so prefer it.
+        run_dataset_name = getattr(run_info, "dataset_name", None)
+        if run_dataset_name:
+            self.dataset_name = run_dataset_name
 
         if hasattr(run_info, "status"):
             self.status = "errored" if "Errored" in run_info.status else "completed"
@@ -651,8 +640,9 @@ async def remember(
         "MemoryEntry",
         MemorySource,
     ],
-    dataset_name: Optional[str] = "main_dataset",
+    dataset_name: str = "main_dataset",
     *,
+    dataset_id: Optional[UUID] = None,
     session_id: Optional[str] = None,
     chunk_size: Optional[int] = None,
     chunker: Optional[Any] = None,
@@ -679,6 +669,10 @@ async def remember(
     Args:
         data: The data to store (text, file paths, binary streams, etc.).
         dataset_name: Target dataset. Defaults to ``"main_dataset"``.
+        dataset_id: UUID of an existing dataset to target directly. Takes
+            precedence over ``dataset_name``. Not supported for
+            ``MemorySource`` imports or typed ``MemoryEntry`` payloads,
+            which are dataset-name based.
         session_id: Optional session ID. When set, stores data in the
             session cache instead of the permanent graph.
         chunk_size: Max tokens per chunk. Auto-calculated when *None*.
@@ -739,6 +733,10 @@ async def remember(
     if isinstance(data, MemorySource):
         if dry_run:
             raise ValueError("dry_run is not supported for MemorySource imports.")
+        if dataset_id is not None:
+            raise ValueError(
+                "dataset_id is not supported for MemorySource imports; use dataset_name."
+            )
 
         from cognee.api.v1.serve.state import get_remote_client
         from cognee.modules.migration.import_source import import_memory_source
@@ -788,10 +786,13 @@ async def remember(
     if isinstance(data, MEMORY_ENTRY_TYPES):
         if dry_run:
             raise ValueError("dry_run is supported for add+cognify remember inputs only.")
+        if dataset_id is not None:
+            raise ValueError(
+                "dataset_id is not supported for typed memory entries; use dataset_name."
+            )
         return await _remember_entry(
             data,
             dataset_name=dataset_name,
-            dataset_id=kwargs.get("dataset_id"),
             session_id=session_id,
             user=kwargs.get("user"),
             skill_improvement=kwargs.get("skill_improvement"),
@@ -827,12 +828,9 @@ async def remember(
     data_size = _estimate_data_size(data)
     item_count = len(data) if isinstance(data, list) else 1
     mode = "session" if session_id else "permanent"
-    dataset_id = kwargs.get("dataset_id")
-    dataset_label = dataset_name or (str(dataset_id) if dataset_id else "")
 
     with new_span("cognee.api.remember") as span:
-        if dataset_label:
-            span.set_attribute(COGNEE_DATASET_NAME, dataset_label)
+        span.set_attribute(COGNEE_DATASET_NAME, dataset_name)
         span.set_attribute(COGNEE_OPERATION_MODE, mode)
         span.set_attribute(COGNEE_DATA_SIZE_BYTES, data_size)
         span.set_attribute(COGNEE_DATA_ITEM_COUNT, item_count)
@@ -844,7 +842,8 @@ async def remember(
             kwargs.get("user", "sdk"),
             additional_properties={
                 "mode": mode,
-                "dataset_name": dataset_label,
+                "dataset_name": dataset_name,
+                "dataset_id": str(dataset_id) if dataset_id else "",
                 "data_size_bytes": data_size,
                 "item_count": item_count,
                 "session_id": session_id or "",
@@ -857,6 +856,7 @@ async def remember(
         return await _remember_inner(
             data,
             dataset_name,
+            dataset_id=dataset_id,
             session_id=session_id,
             chunk_size=chunk_size,
             chunker=chunker,
@@ -895,6 +895,7 @@ async def _remember_inner(
     data,
     dataset_name,
     *,
+    dataset_id=None,
     session_id,
     chunk_size,
     chunker,
@@ -913,12 +914,11 @@ async def _remember_inner(
         return await client.remember(
             data,
             dataset_name,
+            dataset_id=dataset_id,
             session_id=session_id,
             chunk_size=chunk_size,
             custom_prompt=custom_prompt,
             run_in_background=run_in_background,
-            self_improvement=self_improvement,
-            session_ids=session_ids,
             **kwargs,
         )
 
@@ -928,7 +928,7 @@ async def _remember_inner(
     # dataset this call targets (dataset_id override, else dataset_name).
     from cognee.modules.migrations.startup import run_migrations_and_block
 
-    await run_migrations_and_block(kwargs.get("dataset_id") or dataset_name, kwargs.get("user"))
+    await run_migrations_and_block(dataset_id or dataset_name, kwargs.get("user"))
 
     # Normalize "" to None — HTML forms and Swagger UI submit untouched
     # optional fields as empty strings.
@@ -994,7 +994,7 @@ async def _remember_inner(
         result = RememberResult(
             status="completed",
             dataset_name=dataset_name,
-            dataset_id=str(kwargs.get("dataset_id")) if kwargs.get("dataset_id") else None,
+            dataset_id=str(dataset_id) if dataset_id else None,
             session_ids=None,
         )
         result.items = []
@@ -1003,7 +1003,7 @@ async def _remember_inner(
             await run_custom_pipeline(
                 tasks=get_code_graph_tasks(str(repo_path), index_vectors=bool(index_vectors)),
                 data=str(repo_path),
-                dataset=kwargs.get("dataset_id") or dataset_name,
+                dataset=dataset_id or dataset_name,
                 user=kwargs.get("user"),
                 pipeline_name="code_graph_pipeline",
                 # The default (graph-only) pipeline performs no LLM or embedding
@@ -1030,7 +1030,6 @@ async def _remember_inner(
         await setup()
 
         user = kwargs.get("user")
-        dataset_id = kwargs.get("dataset_id")
         dataset_ref = dataset_id or dataset_name
         user, authorized_datasets = await resolve_authorized_user_datasets(dataset_ref, user)
         dataset = authorized_datasets[0]
@@ -1158,15 +1157,6 @@ async def _remember_inner(
     if remaining:
         raise TypeError(f"Unexpected keyword arguments: {', '.join(remaining)}")
 
-    # Extract dataset_id for local bookkeeping and pass it explicitly to add()
-    # exactly once below. It must not remain in add_kwargs as that would produce
-    # duplicate keyword arguments; it also must not be discarded because a
-    # UUID-only remember request cannot safely fall back to name resolution.
-    dataset_id = add_kwargs.pop("dataset_id", None)
-    if dataset_id is None:
-        dataset_id = shared_kwargs.pop("dataset_id", None)
-    dataset_ref = dataset_id if dataset_id is not None else dataset_name
-
     # Ensure database is initialized (same as add() does internally).
     # Must run before get_default_user() which queries the DB.
     from cognee.modules.engine.operations.setup import setup
@@ -1181,12 +1171,15 @@ async def _remember_inner(
         user = await get_default_user()
         shared_kwargs["user"] = user
 
+    # Build the result object — starts as "running"
+    if not dataset_id and dataset_name:
+        # Create dataset if it doesn't exist
+        user, dataset_id = await resolve_authorized_user_datasets(dataset_name, user)
+        dataset_id = dataset_id[0].id if dataset_id else None
+
     # Session memory: store in session cache, then optionally bridge to graph
     if session_id:
         await _add_to_session(session_id, data, user)
-        improve_session_ids = list(
-            dict.fromkeys(value for value in [*(session_ids or []), session_id] if value)
-        )
         result = RememberResult(
             status="session_stored",
             dataset_name=dataset_name,
@@ -1199,22 +1192,12 @@ async def _remember_inner(
         if self_improvement:
             from cognee.api.v1.improve import improve
 
-            # Create/authorize the target dataset before launching the
-            # background improve. Otherwise it bridges into a dataset that was
-            # never created, and every bridge stage fails on write/read
-            # authorization. Mirrors the permanent path below.
-            user, _ = await resolve_authorized_user_datasets(dataset_name, user)
-
             async def _session_improve():
                 try:
-                    # Don't pass the detached User ORM object captured from
-                    # the caller's session context — it causes
-                    # DetachedInstanceError when improve() downstream accesses
-                    # lazy-loaded relationships (user.tenants, user.roles).
-                    # Let improve() fetch a fresh session-bound user instead.
                     await improve(
-                        dataset=dataset_ref,
-                        session_ids=improve_session_ids,
+                        dataset=dataset_id,
+                        session_ids=[session_id],
+                        user=user,
                     )
                     logger.info("remember: session '%s' bridged to permanent graph", session_id)
                 except Exception as exc:
@@ -1224,12 +1207,6 @@ async def _remember_inner(
 
         return result
 
-    # Build the result object — starts as "running"
-    if not dataset_id and dataset_name:
-        # Create dataset if it doesn't exist
-        user, dataset_id = await resolve_authorized_user_datasets(dataset_name, user)
-        dataset_id = dataset_id[0].id if dataset_id else None
-        dataset_ref = dataset_id if dataset_id is not None else dataset_name
     result = RememberResult(
         status="running",
         dataset_name=dataset_name,
@@ -1264,10 +1241,8 @@ async def _remember_inner(
         if self_improvement:
             from cognee.api.v1.improve import improve
 
-            logger.info("remember: running self-improvement on dataset '%s'", dataset_ref)
-            # Omit detached User to avoid DetachedInstanceError in
-            # background task context — improve() fetches a fresh user.
-            improve_kwargs = {"dataset": dataset_ref}
+            logger.info("remember: running self-improvement on dataset '%s'", dataset_name)
+            improve_kwargs = {"dataset": dataset_id or dataset_name, "user": user}
             if session_ids:
                 improve_kwargs["session_ids"] = session_ids
             await improve(**improve_kwargs)
