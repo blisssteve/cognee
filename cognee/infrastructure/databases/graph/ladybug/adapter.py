@@ -1151,28 +1151,63 @@ class LadybugAdapter(GraphDBInterface):
                 )
 
             if node_params:
-                # Batch merge nodes
-                merge_query = """
+                # Kuzu/Ladybug can raise a primary-key duplicate when a batched
+                # MERGE targets an existing ``Node(id PRIMARY KEY)`` row. These
+                # node ids are deterministic, so replays and repeated mentions
+                # must be idempotent. Split the batch into explicit update and
+                # create paths instead of relying on MERGE to choose correctly.
+                node_params_by_id = {node["id"]: node for node in node_params}
+                node_params = list(node_params_by_id.values())
+                node_ids = list(node_params_by_id)
+
+                existing_rows = await self.query(
+                    "MATCH (n:Node) WHERE n.id IN $ids RETURN n.id",
+                    {"ids": node_ids},
+                )
+                existing_ids = {str(row[0]) for row in existing_rows}
+                existing_node_params = [node for node in node_params if node["id"] in existing_ids]
+                new_node_params = [node for node in node_params if node["id"] not in existing_ids]
+
+                provenance_params = (
+                    _provenance_fold_params(source_ref_key, pipeline_run_id)
+                    if source_ref_key is not None
+                    else {}
+                )
+
+                update_query = """
                 UNWIND $nodes AS node
-                MERGE (n:Node {id: node.id})
-                ON CREATE SET
-                    n.name = node.name,
-                    n.type = node.type,
-                    n.properties = node.properties,
-                    n.created_at = timestamp(node.created_at),
-                    n.updated_at = timestamp(node.updated_at)
-                ON MATCH SET
+                MATCH (n:Node {id: node.id})
+                SET
                     n.name = node.name,
                     n.type = node.type,
                     n.properties = node.properties,
                     n.updated_at = timestamp(node.updated_at)
                 """
-                query_params = {"nodes": node_params}
+                create_query = """
+                UNWIND $nodes AS node
+                CREATE (n:Node {id: node.id})
+                SET
+                    n.name = node.name,
+                    n.type = node.type,
+                    n.properties = node.properties,
+                    n.created_at = timestamp(node.created_at),
+                    n.updated_at = timestamp(node.updated_at)
+                """
                 if source_ref_key is not None:
-                    merge_query += _provenance_fold_clause("n")
-                    query_params.update(_provenance_fold_params(source_ref_key, pipeline_run_id))
+                    update_query += _provenance_fold_clause("n")
+                    create_query += _provenance_fold_clause("n")
 
-                await self.query(merge_query, query_params)
+                if existing_node_params:
+                    await self.query(
+                        update_query,
+                        {"nodes": existing_node_params, **provenance_params},
+                    )
+                if new_node_params:
+                    await self.query(
+                        create_query,
+                        {"nodes": new_node_params, **provenance_params},
+                    )
+
                 await self.checkpoint()
                 logger.debug(f"Processed {len(node_params)} nodes in batch")
 
