@@ -11,7 +11,16 @@ chunk_module = importlib.import_module("cognee.tasks.chunks.create_chunk_associa
 
 
 @pytest.mark.asyncio
-async def test_create_chunk_associations_folds_provenance(monkeypatch):
+@pytest.mark.parametrize(
+    "provenance_kwargs",
+    [
+        {"source_ref_key": "source-ref", "pipeline_run_id": "run-id"},
+        {},
+    ],
+)
+async def test_create_chunk_associations_passes_only_supported_provenance(
+    monkeypatch, provenance_kwargs
+):
     graph = SimpleNamespace(add_edges=AsyncMock())
     vector = SimpleNamespace(
         search=AsyncMock(
@@ -46,7 +55,7 @@ async def test_create_chunk_associations_folds_provenance(monkeypatch):
     monkeypatch.setattr(
         chunk_module,
         "graph_provenance_write_kwargs",
-        AsyncMock(return_value={"source_ref_key": "source-ref", "pipeline_run_id": "run-id"}),
+        AsyncMock(return_value=provenance_kwargs),
     )
     monkeypatch.setattr(chunk_module, "index_graph_edges", AsyncMock())
 
@@ -61,7 +70,4 @@ async def test_create_chunk_associations_folds_provenance(monkeypatch):
 
     assert result == ["climate impacts ecosystems", "weather events are connected"]
     graph.add_edges.assert_awaited_once()
-    assert graph.add_edges.await_args.kwargs == {
-        "source_ref_key": "source-ref",
-        "pipeline_run_id": "run-id",
-    }
+    assert graph.add_edges.await_args.kwargs == provenance_kwargs

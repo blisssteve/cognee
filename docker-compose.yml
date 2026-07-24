@@ -7,6 +7,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    depends_on:
+      falkordb:
+        condition: service_healthy
     volumes:
       - ./cognee:/app/cognee
       - .env:/app/.env
@@ -21,22 +24,23 @@ services:
       - DEBUG=false # Change to true if debugging
       - ENV=local
       - LOG_LEVEL=INFO
-      # CAUTION: Default '*' allows all origins. Override with specific domains in production.
-      - CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:3005,http://127.0.0.1:3000,http://wsl-cognee-ui.taile64e8.ts.net
+      # Exact browser origins for the local and TSDProxy-hosted Cognee UI.
+      - CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:3005,http://127.0.0.1:3000,http://127.0.0.1:3005,http://wsl-cognee-ui.taile64e8.ts.net
       # Override .env hostnames to use Docker service names
       - DB_HOST=postgres
       - DB_PORT=5432
       - DB_NAME=cognee_db
       - DB_USERNAME=cognee
       - DB_PASSWORD=cognee
-      # Ladybug graph + pgvector vector store for backend access control.
+      # FalkorDB graph + pgvector vector store for backend access control.
       # Keep these explicit so shell-level GRAPH_/VECTOR_ vars cannot override .env.
-      - GRAPH_DATABASE_PROVIDER=ladybug
-      - GRAPH_DATASET_DATABASE_HANDLER=ladybug
+      - GRAPH_DATABASE_PROVIDER=falkor
+      - GRAPH_DATASET_DATABASE_HANDLER=falkor_graph_local
       - GRAPH_FILE_PATH=/data/ladybug
       - GRAPH_FILENAME=cognee_graph_ladybug
-      - GRAPH_DATABASE_URL=
-      - GRAPH_DATABASE_PORT=123
+      - GRAPH_DATABASE_URL=cognee-falkordb
+      - GRAPH_DATABASE_PORT=6379
+      - GRAPH_DATABASE_PASSWORD=${FALKOR_PASSWORD:?FALKOR_PASSWORD must be set in .env}
       - VECTOR_DB_PROVIDER=pgvector
       - VECTOR_DATASET_DATABASE_HANDLER=pgvector
       - VECTOR_DB_HOST=postgres
@@ -79,6 +83,7 @@ services:
   # Cognee MCP Server - Model Context Protocol server for IDE integration
   cognee-mcp:
     container_name: cognee-mcp
+    restart: always
     # profiles:
     #   - mcp
     networks:
@@ -102,9 +107,13 @@ services:
       - MCP_LOG_LEVEL=INFO
       - TRANSPORT_MODE=http
       - PYTHONUNBUFFERED=1
+      # Keep DNS-rebinding protection enabled while allowing the TSDProxy host.
+      - MCP_ALLOWED_HOSTS=wsl-cognee-mcp.taile64e8.ts.net,wsl-cognee-mcp.taile64e8.ts.net:*
+      - MCP_CORS_ALLOW_ORIGINS=http://localhost:3005,http://127.0.0.1:3005,http://wsl-cognee-ui.taile64e8.ts.net
       # Use Docker service name so MCP can reach the cognee API on the shared network.
       - API_URL=http://cognee:8000
-      - API_TOKEN=${COGNEE_API_TOKEN}
+      # COGNEE_API_TOKEN comes from env_file. Do not duplicate it as API_TOKEN:
+      # shell interpolation can silently reintroduce a stale exported token.
       - COGNEE_MCP_AGENT_SCOPED=false
       - LLM_API_KEY=${LLM_API_KEY}
       - LLM_PROVIDER=${LLM_PROVIDER:-openai}
@@ -207,6 +216,35 @@ services:
   #   networks:
   #     - cognee-network
 
+  # Canonical FalkorDB service for all dataset_database graph mappings.
+  # Ladybug volumes/files remain mounted and preserved only as rollback archives.
+  falkordb:
+    image: falkordb/falkordb@sha256:952bcff3fb950ab5dae0a8034c7d3dbb276c53626138b90542d35a5aaed30e98
+    container_name: cognee-falkordb
+    restart: always
+    environment:
+      FALKOR_PASSWORD: ${FALKOR_PASSWORD:?FALKOR_PASSWORD must be set in .env}
+      BROWSER: "0"
+      REDIS_ARGS: >-
+        --requirepass ${FALKOR_PASSWORD:?FALKOR_PASSWORD must be set in .env}
+        --appendonly yes
+        --appendfsync everysec
+      FALKORDB_ARGS: >-
+        THREAD_COUNT 4
+        MAX_QUEUED_QUERIES 100
+        TIMEOUT 60000
+        RESULTSET_SIZE 1000000
+    volumes:
+      - falkordb_data:/var/lib/falkordb/data
+    networks:
+      - cognee-network
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$FALKOR_PASSWORD\" ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
   postgres:
     image: pgvector/pgvector:pg17
     container_name: postgres
@@ -233,3 +271,6 @@ volumes:
   postgres_data:
   neo4j_data:
   ladybug_data:
+  falkordb_data:
+    external: true
+    name: cognee-main-recovery-falkor-data

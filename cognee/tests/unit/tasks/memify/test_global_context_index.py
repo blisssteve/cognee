@@ -1422,17 +1422,38 @@ async def test_persist_context_index_edges_stamps_dataset_ref_on_graph_provenanc
 
 @pytest.mark.asyncio
 async def test_persist_context_index_edges_unstamped_on_ledger_graph(monkeypatch):
+    import cognee.modules.graph.methods as graph_methods
+
     from cognee.tasks.memify.global_context_index.models import BucketAssignment
     from cognee.tasks.memify.global_context_index.persist import persist_context_index_edges
 
-    unified_engine = SimpleNamespace(graph=SimpleNamespace(add_edges=AsyncMock()))
+    call_order = []
+    graph_add_edges = AsyncMock(side_effect=lambda *_args, **_kwargs: call_order.append("graph"))
+    unified_engine = SimpleNamespace(graph=SimpleNamespace(add_edges=graph_add_edges))
     monkeypatch.setattr(persist_module, "stores_provenance_in_graph", AsyncMock(return_value=False))
+    upsert_edges = AsyncMock(side_effect=lambda *_args, **_kwargs: call_order.append("ledger"))
+    monkeypatch.setattr(graph_methods, "upsert_edges", upsert_edges)
 
     assignments = [BucketAssignment(child_id=str(uuid4()), parent_id=str(uuid4()))]
-    ctx = PipelineContext(dataset=SimpleNamespace(id=uuid4()), pipeline_run_id=uuid4())
+    user = SimpleNamespace(id=uuid4(), tenant_id=uuid4())
+    dataset_id = uuid4()
+    run_id = uuid4()
+    ctx = PipelineContext(
+        user=user,
+        dataset=SimpleNamespace(id=dataset_id),
+        pipeline_run_id=run_id,
+    )
 
     await persist_context_index_edges(assignments, unified_engine, ctx=ctx)
 
-    kwargs = unified_engine.graph.add_edges.await_args.kwargs
-    assert kwargs["source_ref_key"] is None
-    assert kwargs["pipeline_run_id"] is None
+    assert unified_engine.graph.add_edges.await_args.kwargs == {}
+    upsert_edges.assert_awaited_once()
+    await_args = upsert_edges.await_args
+    assert await_args is not None
+    kwargs = await_args.kwargs
+    assert kwargs["tenant_id"] == user.tenant_id
+    assert kwargs["user_id"] == user.id
+    assert kwargs["dataset_id"] == dataset_id
+    assert kwargs["data_id"] == uuid5(NAMESPACE_URL, f"cognee:global-context-index:{dataset_id}")
+    assert kwargs["pipeline_run_id"] == run_id
+    assert call_order == ["ledger", "graph"]

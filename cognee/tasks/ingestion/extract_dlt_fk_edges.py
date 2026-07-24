@@ -263,7 +263,7 @@ async def extract_dlt_fk_edges(
     # When the writes were stamped in-graph, provenance lives in the graph and
     # the ledger is skipped (mirrors add_data_points — no dual tracking).
     # Skipped when no pipeline context is available (e.g. direct task invocation).
-    stamped_in_graph = provenance_kwargs["source_ref_key"] is not None
+    stamped_in_graph = provenance_kwargs.get("source_ref_key") is not None
     if (
         not stamped_in_graph
         and (schema_nodes or all_edges)

@@ -1151,22 +1151,14 @@ class LadybugAdapter(GraphDBInterface):
                 )
 
             if node_params:
-                # Kuzu/Ladybug can raise a primary-key duplicate when a batched
-                # MERGE targets an existing ``Node(id PRIMARY KEY)`` row. These
-                # node ids are deterministic, so replays and repeated mentions
-                # must be idempotent. Split the batch into explicit update and
-                # create paths instead of relying on MERGE to choose correctly.
+                # Ladybug can raise a primary-key duplicate for a batched UNWIND
+                # MERGE when it targets an existing ``Node(id PRIMARY KEY)`` row.
+                # Deduplicate the input batch, then issue one MERGE per node.
+                # Each statement performs the existence test and create/update
+                # atomically; a separate read/split/create flow has a TOCTOU
+                # window between MATCH and CREATE.
                 node_params_by_id = {node["id"]: node for node in node_params}
                 node_params = list(node_params_by_id.values())
-                node_ids = list(node_params_by_id)
-
-                existing_rows = await self.query(
-                    "MATCH (n:Node) WHERE n.id IN $ids RETURN n.id",
-                    {"ids": node_ids},
-                )
-                existing_ids = {str(row[0]) for row in existing_rows}
-                existing_node_params = [node for node in node_params if node["id"] in existing_ids]
-                new_node_params = [node for node in node_params if node["id"] not in existing_ids]
 
                 provenance_params = (
                     _provenance_fold_params(source_ref_key, pipeline_run_id)
@@ -1174,38 +1166,27 @@ class LadybugAdapter(GraphDBInterface):
                     else {}
                 )
 
-                update_query = """
-                UNWIND $nodes AS node
-                MATCH (n:Node {id: node.id})
-                SET
-                    n.name = node.name,
-                    n.type = node.type,
-                    n.properties = node.properties,
-                    n.updated_at = timestamp(node.updated_at)
-                """
-                create_query = """
-                UNWIND $nodes AS node
-                CREATE (n:Node {id: node.id})
-                SET
-                    n.name = node.name,
-                    n.type = node.type,
-                    n.properties = node.properties,
-                    n.created_at = timestamp(node.created_at),
-                    n.updated_at = timestamp(node.updated_at)
+                merge_query = """
+                MERGE (n:Node {id: $node.id})
+                ON CREATE SET
+                    n.name = $node.name,
+                    n.type = $node.type,
+                    n.properties = $node.properties,
+                    n.created_at = timestamp($node.created_at),
+                    n.updated_at = timestamp($node.updated_at)
+                ON MATCH SET
+                    n.name = $node.name,
+                    n.type = $node.type,
+                    n.properties = $node.properties,
+                    n.updated_at = timestamp($node.updated_at)
                 """
                 if source_ref_key is not None:
-                    update_query += _provenance_fold_clause("n")
-                    create_query += _provenance_fold_clause("n")
+                    merge_query += _provenance_fold_clause("n")
 
-                if existing_node_params:
+                for node_param in node_params:
                     await self.query(
-                        update_query,
-                        {"nodes": existing_node_params, **provenance_params},
-                    )
-                if new_node_params:
-                    await self.query(
-                        create_query,
-                        {"nodes": new_node_params, **provenance_params},
+                        merge_query,
+                        {"node": node_param, **provenance_params},
                     )
 
                 await self.checkpoint()

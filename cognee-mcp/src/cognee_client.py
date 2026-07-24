@@ -99,11 +99,19 @@ class CogneeClient:
         return {"datasetName": dataset_name or "main_dataset"}
 
     def _dataset_json_scope(self, datasets: Optional[List[str]] = None) -> Dict[str, Any]:
-        """Build JSON dataset scope, preferring COGNEE_DATASET_ID for default main_dataset."""
+        """Build JSON dataset scope, preferring canonical UUIDs over names."""
         requested = datasets or ["main_dataset"]
         if self.default_dataset_id and requested == ["main_dataset"]:
             return {"dataset_ids": [self.default_dataset_id]}
-        return {"datasets": requested}
+
+        # The v1 recall API ignores UUIDs placed in the legacy ``datasets``
+        # name field, then falls back to the caller's visible datasets. Keep
+        # explicit UUID scopes in the API's ``dataset_ids`` field.
+        try:
+            dataset_ids = [str(UUID(value)) for value in requested]
+        except (TypeError, ValueError, AttributeError):
+            return {"datasets": requested}
+        return {"dataset_ids": dataset_ids}
 
     @staticmethod
     def _json_or_success(response: httpx.Response) -> Dict[str, Any]:

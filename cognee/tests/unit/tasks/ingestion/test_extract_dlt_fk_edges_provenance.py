@@ -104,16 +104,14 @@ async def test_extract_dlt_fk_edges_writes_ledger_on_ledger_graph(monkeypatch):
     upsert_nodes, upsert_edges = _wire_dlt_module(
         monkeypatch,
         graph,
-        {"source_ref_key": None, "pipeline_run_id": None},
+        {},
     )
     data_points = [SimpleNamespace(is_part_of=SimpleNamespace(id=uuid4()))]
 
     await dlt_module.extract_dlt_fk_edges(data_points, ctx=ctx)
 
-    assert graph.add_nodes.await_args.kwargs == {
-        "source_ref_key": None,
-        "pipeline_run_id": None,
-    }
+    assert graph.add_nodes.await_args.kwargs == {}
+    assert graph.add_edges.await_args.kwargs == {}
     upsert_nodes.assert_awaited_once()
     assert upsert_nodes.await_args.kwargs["pipeline_run_id"] == ctx.pipeline_run_id
     upsert_edges.assert_awaited_once()

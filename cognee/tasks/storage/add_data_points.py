@@ -180,24 +180,22 @@ async def add_data_points(
     # created and stamped in one atomic statement (no write-then-attach window,
     # no concurrent lost update — COG-5522 #4/#8). Only the non-hybrid path can
     # fold today; hybrid backends still stamp via a separate attach pass below.
-    # source_ref_key stays None for non-graph-provenance writes (no provenance).
-    fold_source_ref_key = None
-    fold_run_arg = None
+    # Legacy graph backends do not support provenance keyword arguments, so omit
+    # them entirely unless graph-native provenance is active.
+    graph_provenance_kwargs = {}
     if stores_provenance and not use_hybrid:
-        fold_source_ref_key = make_source_ref_key(dataset.id, data_id)
-        fold_run_arg = str(pipeline_run_id) if pipeline_run_id else None
+        graph_provenance_kwargs = {
+            "source_ref_key": make_source_ref_key(dataset.id, data_id),
+            "pipeline_run_id": str(pipeline_run_id) if pipeline_run_id else None,
+        }
 
     if use_hybrid:
         await graph_engine.add_nodes_with_vectors(nodes)
     elif graph_only:
-        await graph_engine.add_nodes(
-            nodes, source_ref_key=fold_source_ref_key, pipeline_run_id=fold_run_arg
-        )
+        await graph_engine.add_nodes(nodes, **graph_provenance_kwargs)
     else:
         await asyncio.gather(
-            graph_engine.add_nodes(
-                nodes, source_ref_key=fold_source_ref_key, pipeline_run_id=fold_run_arg
-            ),
+            graph_engine.add_nodes(nodes, **graph_provenance_kwargs),
             index_data_points(
                 [node.model_copy(deep=True) for node in nodes],
                 vector_engine=vector_engine,
@@ -207,14 +205,10 @@ async def add_data_points(
     if use_hybrid:
         await graph_engine.add_edges_with_vectors(edges)
     elif graph_only:
-        await graph_engine.add_edges(
-            edges, source_ref_key=fold_source_ref_key, pipeline_run_id=fold_run_arg
-        )
+        await graph_engine.add_edges(edges, **graph_provenance_kwargs)
     else:
         await asyncio.gather(
-            graph_engine.add_edges(
-                edges, source_ref_key=fold_source_ref_key, pipeline_run_id=fold_run_arg
-            ),
+            graph_engine.add_edges(edges, **graph_provenance_kwargs),
             index_graph_edges(edges, vector_engine=vector_engine),
         )
 
@@ -225,18 +219,10 @@ async def add_data_points(
         if use_hybrid:
             await graph_engine.add_edges_with_vectors(custom_edges)
         elif graph_only:
-            await graph_engine.add_edges(
-                custom_edges,
-                source_ref_key=fold_source_ref_key,
-                pipeline_run_id=fold_run_arg,
-            )
+            await graph_engine.add_edges(custom_edges, **graph_provenance_kwargs)
         else:
             await asyncio.gather(
-                graph_engine.add_edges(
-                    custom_edges,
-                    source_ref_key=fold_source_ref_key,
-                    pipeline_run_id=fold_run_arg,
-                ),
+                graph_engine.add_edges(custom_edges, **graph_provenance_kwargs),
                 index_graph_edges(custom_edges, vector_engine=vector_engine),
             )
 

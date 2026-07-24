@@ -115,17 +115,35 @@ async def persist_context_index_edges(
     if not summarized_in_edges:
         return
 
-    # Structural global context index edges are written directly by this task.
-    # On a graph-provenance graph, fold a dataset-level source ref into the write so
-    # the edges are deletable/rollbackable; on ledger graphs they are unstamped
-    # as before (the source ref is ignored).
-    source_ref_key = None
-    pipeline_run_id = None
+    # Structural global-context edges are written directly by this task. Native
+    # provenance graphs fold a dataset-level source ref into the graph write.
+    # Ledger-backed graphs register the edges before writing them and must omit
+    # provenance kwargs entirely because legacy adapters such as Falkor 0.3.1
+    # accept only the edge payload.
+    storage_ctx = ensure_global_context_storage_context(ctx)
+    provenance_kwargs = {}
     if await stores_provenance_in_graph(unified_engine.graph):
-        source_ref_key, pipeline_run_id = _context_index_source_ref(ctx)
+        source_ref_key, pipeline_run_id = _context_index_source_ref(storage_ctx)
+        if source_ref_key is not None:
+            provenance_kwargs = {
+                "source_ref_key": source_ref_key,
+                "pipeline_run_id": pipeline_run_id,
+            }
+    elif (
+        storage_ctx is not None
+        and getattr(storage_ctx, "user", None) is not None
+        and getattr(storage_ctx, "dataset", None) is not None
+        and getattr(storage_ctx, "data_item", None) is not None
+    ):
+        from cognee.modules.graph.methods import upsert_edges
 
-    await unified_engine.graph.add_edges(
-        summarized_in_edges,
-        source_ref_key=source_ref_key,
-        pipeline_run_id=pipeline_run_id,
-    )
+        await upsert_edges(
+            summarized_in_edges,
+            tenant_id=storage_ctx.user.tenant_id,
+            user_id=storage_ctx.user.id,
+            data_id=storage_ctx.data_item.id,
+            dataset_id=storage_ctx.dataset.id,
+            pipeline_run_id=getattr(storage_ctx, "pipeline_run_id", None),
+        )
+
+    await unified_engine.graph.add_edges(summarized_in_edges, **provenance_kwargs)

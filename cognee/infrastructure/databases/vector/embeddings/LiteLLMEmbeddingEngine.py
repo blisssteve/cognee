@@ -147,7 +147,17 @@ class LiteLLMEmbeddingEngine(EmbeddingEngine):
             # Track which indices had non-empty text
             non_empty_indices = [i for i, t in enumerate(text) if t and t.strip()]
 
-            if self.mock:
+            # Some callers (notably graph visualization) can pass an unbounded
+            # list directly to the embedding engine. Enforce the configured
+            # provider batch size here as the final safety boundary; Gemini's
+            # BatchEmbedContents endpoint rejects requests containing >100 items.
+            if self.batch_size and self.batch_size > 0 and len(non_empty_text) > self.batch_size:
+                embeddings = []
+                for start in range(0, len(non_empty_text), self.batch_size):
+                    embeddings.extend(
+                        await self.embed_text(non_empty_text[start : start + self.batch_size])
+                    )
+            elif self.mock:
                 response = {
                     "data": [{"embedding": [0.0] * self.dimensions} for _ in non_empty_text]
                 }

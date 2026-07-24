@@ -1,4 +1,5 @@
 from uuid import NAMESPACE_OID, uuid5
+from types import SimpleNamespace
 
 from cognee.infrastructure.databases.graph import get_graph_engine
 from cognee.infrastructure.databases.vector import get_vector_engine_async
@@ -6,10 +7,9 @@ from cognee.infrastructure.databases.vector import get_vector_engine_async
 from cognee.infrastructure.llm.prompts import render_prompt
 from cognee.low_level import DataPoint
 from cognee.infrastructure.llm import LLMGateway
-from cognee.modules.graph.methods import upsert_edges
 from cognee.shared.logging_utils import get_logger
 from cognee.modules.engine.models import NodeSet
-from cognee.tasks.storage import add_data_points, index_graph_edges
+from cognee.tasks.storage import add_data_points
 from typing import Dict, Optional, List, Any
 from pydantic import Field
 
@@ -93,7 +93,6 @@ async def get_origin_edges(data: str, rules: List[Rule]) -> list[Any]:
 
 
 async def add_rule_associations(data: str, rules_nodeset_name: str, context: Dict):
-    graph_engine = await get_graph_engine()
     existing_rules = await get_existing_rules(rules_nodeset_name=rules_nodeset_name)
 
     user_context = {"chat": data, "rules": existing_rules}
@@ -113,14 +112,14 @@ async def add_rule_associations(data: str, rules_nodeset_name: str, context: Dic
 
     edges_to_save = await get_origin_edges(data=data, rules=rule_list.rules)
 
-    await add_data_points(data_points=rule_list.rules)
-
-    if len(edges_to_save) > 0:
-        await graph_engine.add_edges(edges_to_save)
-        await upsert_edges(
-            edges_to_save,
-            user_id=context["user"].id,
-            dataset_id=context["dataset"].id,
-            data_id=context["data"].id,
-        )
-        await index_graph_edges(edges_to_save)
+    storage_context = SimpleNamespace(
+        user=context["user"],
+        dataset=context["dataset"],
+        data_item=context["data"],
+        pipeline_run_id=context.get("pipeline_run_id"),
+    )
+    await add_data_points(
+        data_points=rule_list.rules,
+        custom_edges=edges_to_save,
+        ctx=storage_context,
+    )

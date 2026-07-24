@@ -134,14 +134,14 @@ if [ -n "$API_URL" ]; then
     fi
 
     ARGS+=("--api-url" "$API_URL")
-    if [ -n "$API_TOKEN" ]; then
-        ARGS+=("--api-token" "$API_TOKEN")
-    fi
 else
     echo "Direct mode: Using local cognee instance"
 fi
 
-echo "calling cognee-mcp" "${ARGS[@]}"
+# API credentials remain in the process environment. Never place them in argv
+# or print the expanded argument list: both are visible through process/log
+# inspection.
+echo "calling cognee-mcp (credentials supplied via environment)"
 
 if [ "$DEBUG" = "true" ] && { [ "$ENV" = "dev" ] || [ "$ENV" = "local" ]; }; then
     DEBUG_PORT=${DEBUG_PORT:-5678}

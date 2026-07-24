@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from uuid import uuid4
+import asyncio
+from uuid import UUID, uuid4
 
 import pytest
 
 from cognee.infrastructure.engine import DataPoint
-from cognee.infrastructure.databases.provenance import make_source_ref_key
+from cognee.infrastructure.databases.provenance import make_source_ref_key, make_source_run_ref
 
 try:
     from cognee.infrastructure.databases.graph.ladybug.adapter import LadybugAdapter
@@ -34,15 +35,25 @@ async def test_add_nodes_is_idempotent_for_existing_deterministic_node(tmp_path)
         assert first.id == second.id
 
         await graph.add_nodes([first])
+        original_created_at = (
+            await graph.query(
+                "MATCH (n:Node) WHERE n.id = $id RETURN n.created_at",
+                {"id": str(first.id)},
+            )
+        )[0][0]
         await graph.add_nodes([second])
 
         rows = await graph.query(
-            "MATCH (n:Node) WHERE n.id = $id RETURN count(n), n.name, n.properties",
+            """
+            MATCH (n:Node) WHERE n.id = $id
+            RETURN count(n), n.name, n.properties, n.created_at
+            """,
             {"id": str(first.id)},
         )
         assert rows[0][0] == 1
         assert rows[0][1] == "Shared deterministic node"
         assert '"description": "second"' in rows[0][2]
+        assert rows[0][3] == original_created_at
     finally:
         await graph.close()
 
@@ -94,5 +105,40 @@ async def test_add_nodes_preserves_provenance_when_updating_existing_node(tmp_pa
         snap = await graph.get_node_delete_data([str(node.id)])
         assert snap[str(node.id)].source_ref_keys == [first_key, second_key]
         assert snap[str(node.id)].source_dataset_ids == [str(dataset_id)]
+    finally:
+        await graph.close()
+
+
+async def test_add_nodes_is_atomic_for_eight_concurrent_callers(tmp_path):
+    """Concurrent writes of one deterministic node must not race into CREATE."""
+    if not HAS_LADYBUG:
+        pytest.skip("ladybug not installed")
+
+    graph = LadybugAdapter(str(tmp_path / "graph_db"))
+    try:
+        dataset_id = uuid4()
+        node = _TestEntity(name="Eight caller race", description="shared")
+        run_ids = [str(uuid4()) for _ in range(8)]
+        source_ref_keys = [make_source_ref_key(dataset_id, uuid4()) for _ in range(8)]
+
+        await asyncio.gather(
+            *(
+                graph.add_nodes([node], source_ref_key=source_ref_key, pipeline_run_id=run_id)
+                for source_ref_key, run_id in zip(source_ref_keys, run_ids)
+            )
+        )
+
+        rows = await graph.query(
+            "MATCH (n:Node) WHERE n.id = $id RETURN count(n)",
+            {"id": str(node.id)},
+        )
+        assert rows[0][0] == 1
+
+        snapshot = (await graph.get_node_delete_data([str(node.id)]))[str(node.id)]
+        assert sorted(snapshot.source_ref_keys) == sorted(source_ref_keys)
+        assert sorted(snapshot.source_run_refs) == sorted(
+            make_source_run_ref(UUID(run_id), source_ref_key)
+            for source_ref_key, run_id in zip(source_ref_keys, run_ids)
+        )
     finally:
         await graph.close()

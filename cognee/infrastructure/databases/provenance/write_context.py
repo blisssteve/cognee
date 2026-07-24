@@ -92,9 +92,9 @@ async def graph_provenance_write_kwargs(
         pipeline_run_id=pipeline_run_id,
     )
     if source_ref_key is None:
-        return {"source_ref_key": None, "pipeline_run_id": None}
+        return {}
 
     if not await stores_provenance_in_graph(graph_engine):
-        return {"source_ref_key": None, "pipeline_run_id": None}
+        return {}
 
     return {"source_ref_key": source_ref_key, "pipeline_run_id": run_id}

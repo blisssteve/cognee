@@ -1,3 +1,4 @@
+import importlib
 import os
 import warnings
 from contextvars import ContextVar
@@ -50,6 +51,16 @@ def multi_user_support_possible():
 
     graph_handler = graph_db_config.graph_dataset_database_handler
     vector_handler = vector_db_config.vector_dataset_database_handler
+
+    # Optional adapters register handlers dynamically. Import Falkor only after
+    # the core registry module has completed initialization; importing it from
+    # the registry itself creates a circular import and silently skips registration.
+    if (
+        graph_db_config.graph_database_provider == "falkor"
+        or vector_db_config.vector_db_provider == "falkor"
+    ):
+        importlib.import_module("cognee_community_hybrid_adapter_falkor.register")
+
     from cognee.infrastructure.databases.dataset_database_handler import (
         supported_dataset_database_handlers,
     )

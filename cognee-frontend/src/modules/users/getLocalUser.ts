@@ -1,8 +1,8 @@
 import CogneeUser from "./CogneeUser";
-
-const localApiUrl = process.env.NEXT_PUBLIC_LOCAL_API_URL || "http://localhost:8000";
+import getLocalApiUrl from "@/utils/getLocalApiUrl";
 
 export default async function getLocalUser(): Promise<CogneeUser | null> {
+  const localApiUrl = getLocalApiUrl();
   try {
     const response = await global.fetch(`${localApiUrl}/api/v1/users/me`, {
       credentials: "include",

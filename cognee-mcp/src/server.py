@@ -2024,8 +2024,8 @@ async def main():
 
     parser.add_argument(
         "--api-token",
-        default=None,
-        help="Authentication token for the API (optional, required if API has authentication enabled).",
+        default=os.environ.get("COGNEE_API_TOKEN") or os.environ.get("API_TOKEN"),
+        help="Authentication token for the API. Defaults to COGNEE_API_TOKEN or API_TOKEN.",
     )
 
     # Cognee Cloud connection options
