@@ -34,10 +34,12 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased h-full`}
       >
-        <MantineProvider theme={theme}>
-          <Notifications position="top-right" zIndex={10001} />
-          <QueryProvider>{children}</QueryProvider>
-        </MantineProvider>
+        <QueryProvider>
+          <MantineProvider theme={theme}>
+            <Notifications position="top-right" zIndex={10001} />
+            {children}
+          </MantineProvider>
+        </QueryProvider>
       </body>
     </html>
   );

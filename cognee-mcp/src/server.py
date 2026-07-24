@@ -459,7 +459,7 @@ async def cognify(
                 await cognee_client.cognify(
                     datasets=[dataset_name], custom_prompt=custom_prompt, graph_model=graph_model
                 )
-                logger.info("Cognify process finished.")
+                logger.info("Cognify submitted; running in the background on the server.")
             except Exception as e:
                 logger.error("Cognify process failed.")
                 raise ValueError(f"Failed to cognify: {str(e)}") from e
@@ -1240,7 +1240,9 @@ async def recall(
     session_id : str, optional
         Session ID for session-first search.
     system_prompt : str, optional
-        Override the synthesis prompt for completion searches.
+        Override the synthesis prompt for completion searches. When omitted,
+        falls back to COGNEE_MCP_RECALL_SYSTEM_PROMPT / _FILE if configured
+        on the server.
     top_k : int
         Maximum results to return (default: 10).
     """
@@ -1707,6 +1709,28 @@ async def cognify_file(
     ]
 
 
+def _format_named_items(items, singular: str, plural: str, limit: int = 50) -> str:
+    """Render a list of {id, name} dicts into human-readable text content.
+
+    Text-only MCP clients (e.g. agents in Cursor) never see structuredContent,
+    so the names have to be serialized into the text channel too — otherwise
+    they only get a count and have to fall back to raw HTTP to learn what
+    exists. Long lists are capped to keep the text payload reasonable; the full
+    set always remains in structuredContent.
+    """
+    count = len(items)
+    if count == 0:
+        return f"No {plural} found."
+    lines = [f"{count} {singular if count == 1 else plural}:"]
+    for item in items[:limit]:
+        name = item.get("name") or "(unnamed)"
+        item_id = item.get("id") or ""
+        lines.append(f"- {name} ({item_id})" if item_id else f"- {name}")
+    if count > limit:
+        lines.append(f"… and {count - limit} more (see structuredContent).")
+    return "\n".join(lines)
+
+
 @mcp.tool(
     name="list_datasets_json",
     description=(
@@ -1727,7 +1751,12 @@ async def list_datasets_json() -> types.CallToolResult:
             datasets.append({"id": str(ds.id), "name": ds.name})
 
     return types.CallToolResult(
-        content=[types.TextContent(type="text", text=f"{len(datasets)} dataset(s).")],
+        content=[
+            types.TextContent(
+                type="text",
+                text=_format_named_items(datasets, "dataset", "datasets"),
+            )
+        ],
         structuredContent={"datasets": datasets},
     )
 
@@ -1777,7 +1806,12 @@ async def list_dataset_data_json(dataset_id: str) -> types.CallToolResult:
 
     data = [{"id": str(item.id), "name": item.name or "(unnamed)"} for item in items]
     return types.CallToolResult(
-        content=[types.TextContent(type="text", text=f"{len(data)} data item(s).")],
+        content=[
+            types.TextContent(
+                type="text",
+                text=_format_named_items(data, "data item", "data items"),
+            )
+        ],
         structuredContent={"data": data},
     )
 
@@ -2017,15 +2051,21 @@ async def main():
     # Cognee API connection options
     parser.add_argument(
         "--api-url",
-        default=None,
-        help="Base URL of a running Cognee FastAPI server (e.g., http://localhost:8000). "
-        "If provided, the MCP server will connect to the API instead of using cognee directly.",
+        default=os.getenv("COGNEE_BASE_URL"),
+        help="Base URL of a running Cognee FastAPI server or Cognee Cloud tenant "
+        "(e.g., https://<tenant>.cognee.ai). If provided, the MCP server connects to the "
+        "API instead of using cognee directly. Can also be set via the COGNEE_BASE_URL env var.",
     )
 
     parser.add_argument(
         "--api-token",
-        default=os.environ.get("COGNEE_API_TOKEN") or os.environ.get("API_TOKEN"),
-        help="Authentication token for the API. Defaults to COGNEE_API_TOKEN or API_TOKEN.",
+        default=(
+            os.environ.get("COGNEE_API_KEY")
+            or os.environ.get("COGNEE_API_TOKEN")
+            or os.environ.get("API_TOKEN")
+        ),
+        help="Authentication credential for the API. Defaults to COGNEE_API_KEY, "
+        "COGNEE_API_TOKEN, or legacy API_TOKEN (in that order).",
     )
 
     # Cognee Cloud connection options

@@ -1190,7 +1190,7 @@ wheels = [
 
 [[package]]
 name = "cognee"
-version = "1.4.0.dev0"
+version = "1.4.0.dev1"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },
@@ -1200,6 +1200,7 @@ dependencies = [
     { name = "alembic" },
     { name = "cbor2" },
     { name = "cognee-community-hybrid-adapter-falkor", marker = "python_full_version >= '3.11' and python_full_version < '3.14'" },
+    { name = "cryptography" },
     { name = "datamodel-code-generator" },
     { name = "diskcache" },
     { name = "fakeredis", extra = ["lua"] },
@@ -1431,6 +1432,7 @@ requires-dist = [
     { name = "cognee", extras = ["evals", "deepeval"], marker = "extra == 'eval'" },
     { name = "cognee-community-hybrid-adapter-falkor", marker = "python_full_version >= '3.11' and python_full_version < '3.14'", specifier = ">=0.3.0" },
     { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.3.2,<8" },
+    { name = "cryptography", specifier = ">=43.0.0,<50" },
     { name = "datamodel-code-generator", specifier = ">=0.54.0" },
     { name = "debugpy", marker = "extra == 'debug'", specifier = ">=1.8.9,<2.0.0" },
     { name = "deepeval", marker = "extra == 'deepeval'", specifier = ">=3.0.1,<4" },
