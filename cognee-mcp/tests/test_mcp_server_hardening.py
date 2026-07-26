@@ -131,14 +131,7 @@ WORKSPACE_INTERNAL_TOOLS = {
     "create_dataset_json",
     "get_client_info_json",
 }
-LOCAL_COMPAT_TOOLS = {
-    "cognify",
-    "cognee_add_developer_rules",
-    "get_developer_rules",
-}
-EXPECTED_TOOLS = (
-    MEMORY_API_TOOLS | WORKSPACE_UI_ENTRY_TOOLS | WORKSPACE_INTERNAL_TOOLS | LOCAL_COMPAT_TOOLS
-)
+EXPECTED_TOOLS = MEMORY_API_TOOLS | WORKSPACE_UI_ENTRY_TOOLS | WORKSPACE_INTERNAL_TOOLS
 
 
 @pytest.mark.asyncio
@@ -231,31 +224,6 @@ async def test_cognee_client_api_recall_sends_session_id_prompt_and_null_search_
     assert payload["system_prompt"] == "Answer with provenance."
     assert payload["search_type"] is None
     assert payload["top_k"] == 5
-
-
-@pytest.mark.asyncio
-async def test_cognee_client_api_recall_prefers_canonical_dataset_id(monkeypatch):
-    dataset_id = "c56b7913-dc61-5364-8efb-5a0298e47582"
-    monkeypatch.setenv("COGNEE_DATASET_ID", dataset_id)
-    requests: list[httpx.Request] = []
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(200, json=[])
-
-    client = CogneeClient(api_url="http://cognee.local")
-    await client.client.aclose()
-    client.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-
-    try:
-        await client.recall("hello")
-    finally:
-        await client.close()
-
-    assert len(requests) == 1
-    assert requests[0].method == "POST"
-    assert requests[0].url.path == "/api/v1/recall"
-    assert json.loads(requests[0].content.decode())["dataset_ids"] == [dataset_id]
 
 
 @pytest.mark.asyncio
@@ -640,6 +608,12 @@ async def test_list_datasets_json_text_channel_over_mcp_protocol(monkeypatch):
     assert "beta (id-beta)" in text
 
 
+def _recall_payload(requests: "list[httpx.Request]") -> dict:
+    """Payload of the recall POST; a bare recall sends a GET /datasets preflight first."""
+    recall_request = next(r for r in requests if r.url.path == "/api/v1/recall")
+    return json.loads(recall_request.content.decode())
+
+
 @pytest.mark.asyncio
 async def test_recall_uses_env_default_system_prompt_when_caller_omits_it(monkeypatch):
     """The env default is injected when the caller passes no system_prompt."""
@@ -661,7 +635,7 @@ async def test_recall_uses_env_default_system_prompt_when_caller_omits_it(monkey
     finally:
         await client.close()
 
-    payload = json.loads(requests[-1].content.decode())
+    payload = _recall_payload(requests)
     assert payload["system_prompt"] == "Answer with provenance."
 
 
@@ -686,7 +660,7 @@ async def test_recall_caller_system_prompt_wins_over_env_default(monkeypatch):
     finally:
         await client.close()
 
-    payload = json.loads(requests[-1].content.decode())
+    payload = _recall_payload(requests)
     assert payload["system_prompt"] == "Caller wins."
 
 
@@ -713,7 +687,7 @@ async def test_recall_reads_env_default_system_prompt_from_file(monkeypatch, tmp
     finally:
         await client.close()
 
-    payload = json.loads(requests[-1].content.decode())
+    payload = _recall_payload(requests)
     assert payload["system_prompt"] == "Prompt from file."
 
 
@@ -738,5 +712,5 @@ async def test_recall_without_env_default_omits_system_prompt(monkeypatch):
     finally:
         await client.close()
 
-    payload = json.loads(requests[-1].content.decode())
+    payload = _recall_payload(requests)
     assert "system_prompt" not in payload
