@@ -160,6 +160,36 @@ async def test_project_graph_from_db_id_filtered(setup_graph, mock_adapter):
 
 
 @pytest.mark.asyncio
+async def test_project_graph_from_db_empty_id_filter_does_not_fallback_to_full_graph(
+    setup_graph, mock_adapter
+):
+    """An empty bounded result must not trigger an unbounded full-graph projection."""
+    graph = setup_graph
+    mock_adapter.get_id_filtered_graph_data = AsyncMock(return_value=([], []))
+    mock_adapter.get_graph_data = AsyncMock(
+        return_value=(
+            [("unexpected", {"name": "Unexpected"})],
+            [("unexpected", "unexpected", "SELF", {})],
+        )
+    )
+
+    with pytest.raises(
+        EntityNotFoundError, match="Empty ID-filtered graph projected from the database."
+    ):
+        await graph.project_graph_from_db(
+            adapter=mock_adapter,
+            node_properties_to_project=["name"],
+            edge_properties_to_project=[],
+            relevant_ids_to_filter=["missing-vector-seed"],
+        )
+
+    mock_adapter.get_id_filtered_graph_data.assert_awaited_once_with(
+        target_ids=["missing-vector-seed"]
+    )
+    mock_adapter.get_graph_data.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_project_graph_from_db_nodeset_subgraph(setup_graph, mock_adapter):
     """Test projecting a nodeset subgraph filtered by node type and name."""
     graph = setup_graph

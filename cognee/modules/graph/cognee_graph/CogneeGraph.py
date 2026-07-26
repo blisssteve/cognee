@@ -128,22 +128,20 @@ class CogneeGraph(CogneeAbstractGraph):
                 raise EntityNotFoundError(message="Empty graph projected from the database.")
             return nodes_data, edges_data
 
-        get_graph_data_fn = getattr(adapter, "get_id_filtered_graph_data", adapter.get_graph_data)
-        if getattr(adapter.__class__, "get_id_filtered_graph_data", None):
+        get_id_filtered_graph_data: Any = getattr(adapter, "get_id_filtered_graph_data", None)
+        if callable(get_id_filtered_graph_data):
             logger.info("Retrieving ID-filtered graph from database.")
-            nodes_data, edges_data = await get_graph_data_fn(target_ids=relevant_ids_to_filter)
-        else:
-            logger.info("Retrieving full graph from database.")
-            nodes_data, edges_data = await get_graph_data_fn()
-        if hasattr(adapter, "get_id_filtered_graph_data") and (not nodes_data or not edges_data):
-            logger.warning(
-                "Id filtered graph returned empty, falling back to full graph retrieval."
+            nodes_data, edges_data = await get_id_filtered_graph_data(
+                target_ids=relevant_ids_to_filter
             )
-            logger.info("Retrieving full graph")
+        else:
+            logger.info(
+                "Adapter does not support ID-filtered retrieval; retrieving full graph from database."
+            )
             nodes_data, edges_data = await adapter.get_graph_data()
 
         if not nodes_data or not edges_data:
-            raise EntityNotFoundError("Empty graph projected from the database.")
+            raise EntityNotFoundError("Empty ID-filtered graph projected from the database.")
         return nodes_data, edges_data
 
     async def _get_filtered_graph(
