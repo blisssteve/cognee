@@ -61,7 +61,7 @@ const DEFAULT_CONFIG = {
   minScore: 0.1,
   autoRecall: true,
   improveOnSessionEnd: true,
-  requestTimeoutMs: 60_000,
+  requestTimeoutMs: 120_000,
   ingestionTimeoutMs: 300_000,
 };
 
