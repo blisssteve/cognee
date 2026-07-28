@@ -76,7 +76,7 @@ class OllamaAPIAdapter(LLMInterface):
         vision_api_key: str | None = None,
     ) -> None:
         self.name = name
-        self.model = model
+        self.model = model.removeprefix("ollama/") if model.startswith("ollama/") else model
         self.api_key = api_key
         self.endpoint = endpoint
         self.max_completion_tokens = max_completion_tokens
