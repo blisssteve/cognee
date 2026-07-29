@@ -1612,6 +1612,37 @@ def test_api_forget_serializes_canonical_dataset_uuid_field():
     assert captured == {"dataset_id": dataset_id, "everything": False}
 
 
+def test_api_remember_entry_serializes_canonical_dataset_uuid_field():
+    plugin = load_plugin()
+    client = object.__new__(plugin.CogneeAPIClient)
+    client.api_url = "http://cognee.local"
+    client._headers = lambda: {}
+    captured = {}
+
+    async def fake_request(method, url, **kwargs):
+        captured.update(kwargs["json"])
+        return {"status": "completed"}
+
+    client._request = fake_request
+    dataset_id = "c56b7913-dc61-5364-8efb-5a0298e47582"
+    entry = {"type": "qa", "question": "q", "answer": "a"}
+    asyncio.run(
+        client.remember_entry(
+            entry,
+            dataset_name="main_dataset",
+            dataset_id=dataset_id,
+            session_id="session-1",
+        )
+    )
+
+    assert captured == {
+        "entry": entry,
+        "session_id": "session-1",
+        "dataset_name": "main_dataset",
+        "dataset_id": dataset_id,
+    }
+
+
 def test_api_recall_preserves_dataset_and_node_filter_lists():
     plugin = load_plugin()
     client = object.__new__(plugin.CogneeAPIClient)
