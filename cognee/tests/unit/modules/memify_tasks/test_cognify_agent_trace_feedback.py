@@ -19,7 +19,7 @@ async def test_cognify_agent_trace_feedback_success():
     mock_add.assert_called_once_with(
         trace_content,
         dataset_id="123",
-        node_set=["agent_trace_feedbacks"],
+        node_set=["agent_trace_feedbacks", "agent_trace_feedbacks:trace_session"],
         user=None,
     )
     mock_cognify.assert_called_once_with(datasets=["123"], user=None)
@@ -40,7 +40,7 @@ async def test_cognify_agent_trace_feedback_forwards_user():
     mock_add.assert_called_once_with(
         trace_content,
         dataset_id="123",
-        node_set=["agent_trace_feedbacks"],
+        node_set=["agent_trace_feedbacks", "agent_trace_feedbacks:trace_session"],
         user=user,
     )
     mock_cognify.assert_called_once_with(datasets=["123"], user=user)
@@ -63,7 +63,25 @@ async def test_cognify_agent_trace_feedback_custom_node_set_name():
     mock_add.assert_called_once_with(
         trace_content,
         dataset_id="123",
-        node_set=["custom_trace_feedbacks"],
+        node_set=["custom_trace_feedbacks", "custom_trace_feedbacks:trace_session"],
+        user=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_cognify_agent_trace_feedback_without_session_header_uses_base_node_set():
+    trace_content = "draft plan succeeded."
+
+    with (
+        patch("cognee.add", new_callable=AsyncMock) as mock_add,
+        patch("cognee.cognify", new_callable=AsyncMock),
+    ):
+        await cognify_agent_trace_feedback(trace_content, dataset_id="123")
+
+    mock_add.assert_called_once_with(
+        trace_content,
+        dataset_id="123",
+        node_set=["agent_trace_feedbacks"],
         user=None,
     )
 

@@ -19,6 +19,27 @@ from cognee.modules.observability import (
 logger = get_logger("improve")
 
 
+# Session lifecycle improves persist content into these node sets before the
+# default triplet-enrichment stage. Re-projecting the entire dataset after
+# every session is both unnecessary and unsafe on large server graphs.
+SESSION_QA_NODE_SET = "user_sessions_from_cache"
+SESSION_TRACE_NODE_SET = "agent_trace_feedbacks"
+SESSION_LEARNING_NODE_SET = "session_learnings"
+
+
+def get_session_enrichment_node_sets(session_ids: List[str]) -> List[str]:
+    """Return per-session node sets so lifecycle enrichment stays narrowly bounded."""
+    return [
+        f"{base_name}:{session_id}"
+        for session_id in dict.fromkeys(session_ids)
+        for base_name in (
+            SESSION_QA_NODE_SET,
+            SESSION_TRACE_NODE_SET,
+            SESSION_LEARNING_NODE_SET,
+        )
+    ]
+
+
 class ImproveKwargs(TypedDict, total=False):
     """Power-user overrides for improve(). Most users never need these."""
 
@@ -236,9 +257,17 @@ async def improve(
 
                 kwargs["node_type"] = NodeSet
 
+            enrichment_node_name = node_name
+            if session_ids and enrichment_node_name is None:
+                enrichment_node_name = get_session_enrichment_node_sets(session_ids)
+                logger.info(
+                    "improve: scoping session enrichment to node sets %s",
+                    enrichment_node_name,
+                )
+
             result = await memify(
                 dataset=dataset,
-                node_name=node_name,
+                node_name=enrichment_node_name,
                 user=user,
                 run_in_background=run_in_background,
                 **kwargs,

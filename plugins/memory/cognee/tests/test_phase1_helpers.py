@@ -170,6 +170,258 @@ def test_state_file_redacts_secret_like_extra_keys(tmp_path):
     assert '"safe": "ok"' in state
 
 
+def test_status_snapshot_shape_is_secret_free_and_persisted(tmp_path):
+    plugin = load_plugin()
+    provider = plugin.CogneeMemoryProvider()
+    provider._agent_home = str(tmp_path)
+    provider._mode = "api"
+    provider._api_token = "sensitive-token"
+    provider._dataset_name = "main_dataset"
+    provider._dataset_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+    provider._set_connection_status(
+        "degraded",
+        "backend failed token=sensitive-token authorization=Bearer sensitive-token",
+        persist=True,
+    )
+
+    snapshot = provider.status_snapshot()
+    assert snapshot["name"] == "cognee"
+    assert snapshot["state"] == "disconnected"  # uninitialized providers cannot claim degraded/connected
+    assert snapshot["mode"] == "api"
+    assert snapshot["dataset_name"] == "main_dataset"
+    assert snapshot["dataset_id"] == "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    assert "checked_at" in snapshot
+    assert "sensitive-token" not in json.dumps(snapshot)
+    assert "[REDACTED]" in snapshot["reason"]
+
+    state = json.loads((tmp_path / "cognee-state.json").read_text())
+    assert state["connection_status"]["name"] == "cognee"
+    assert state["connection_status"]["state"] == "disconnected"
+    assert "sensitive-token" not in json.dumps(state)
+
+
+def test_status_snapshot_api_initializes_unknown_without_probe(tmp_path, monkeypatch):
+    plugin = load_plugin()
+    for key in (
+        "COGNEE_API_URL",
+        "COGNEE_API_TOKEN",
+        "COGNEE_MODE",
+        "COGNEE_DATASET_ID",
+        "COGNEE_USE_SDK_REMOTE",
+    ):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setenv("COGNEE_ONTOLOGY_PROFILE", "")
+    provider = plugin.CogneeMemoryProvider()
+    provider.initialize(
+        "session-1",
+        hermes_home=str(tmp_path),
+        cognee={
+            "api_url": "http://remote.local",
+            "mode": "api",
+            "dataset_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        },
+    )
+    try:
+        snapshot = provider.status_snapshot()
+        assert provider._initialized is True
+        assert snapshot["state"] == "unknown"
+        assert "no authenticated backend operation yet" in snapshot["reason"]
+        persisted = json.loads((tmp_path / "cognee-state.json").read_text())
+        assert persisted["connection_status"]["state"] == "unknown"
+    finally:
+        provider.shutdown()
+
+
+def test_status_snapshot_api_initialization_probes_authenticated_backend(
+    tmp_path, monkeypatch
+):
+    plugin = load_plugin()
+    for key in (
+        "COGNEE_API_URL",
+        "COGNEE_API_TOKEN",
+        "COGNEE_MODE",
+        "COGNEE_DATASET_ID",
+        "COGNEE_USE_SDK_REMOTE",
+    ):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setenv("COGNEE_ONTOLOGY_PROFILE", "")
+    calls = []
+
+    class FakeClient:
+        def __init__(self, api_url, api_token=None, timeout=300.0):
+            del timeout
+            self.api_url = api_url
+            self.api_token = api_token
+
+        async def probe(self, timeout=5.0):
+            calls.append((self.api_url, self.api_token, timeout))
+            return {"email": "agent@example.test"}
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(plugin, "CogneeAPIClient", FakeClient)
+    provider = plugin.CogneeMemoryProvider()
+    provider._bridge = _FakeBridgeRun()
+    provider.initialize(
+        "session-1",
+        hermes_home=str(tmp_path),
+        cognee={
+            "api_url": "http://remote.local",
+            "api_token": "test-api-key",
+            "mode": "api",
+            "dataset_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        },
+    )
+    try:
+        assert provider._initialized is True
+        assert calls == [("http://remote.local", "test-api-key", 5.0)]
+        snapshot = provider.status_snapshot()
+        assert snapshot["state"] == "connected"
+        assert snapshot["reason"] == "successful connection probe"
+        persisted = json.loads((tmp_path / "cognee-state.json").read_text())
+        assert persisted["connection_status"]["state"] == "connected"
+    finally:
+        provider.shutdown()
+
+
+def test_call_with_breaker_marks_connected_and_failure_states(tmp_path):
+    plugin = load_plugin()
+    provider = plugin.CogneeMemoryProvider()
+    provider._agent_home = str(tmp_path)
+    provider._initialized = True
+    provider._mode = "api"
+    provider._api_token = "secret-token"
+    provider._circuit_breaker = plugin.CircuitBreaker(failure_threshold=2, reset_timeout=60)
+
+    async def succeeds():
+        return {"ok": True}
+
+    assert asyncio.run(provider._call_with_breaker(succeeds(), operation="recall")) == {"ok": True}
+    assert provider.status_snapshot()["state"] == "connected"
+
+    async def fails():
+        raise RuntimeError("token=secret-token")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(provider._call_with_breaker(fails(), operation="recall"))
+    snapshot = provider.status_snapshot()
+    assert snapshot["state"] == "degraded"
+    assert "[REDACTED]" in snapshot["reason"]
+    assert "secret-token" not in json.dumps(snapshot)
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(provider._call_with_breaker(fails(), operation="recall"))
+    assert provider.status_snapshot()["state"] == "disconnected"
+
+
+def test_call_with_breaker_cancellation_preserves_last_verified_state(tmp_path):
+    plugin = load_plugin()
+    provider = plugin.CogneeMemoryProvider()
+    provider._agent_home = str(tmp_path)
+    provider._initialized = True
+    provider._set_connection_status("connected", "successful recall")
+
+    async def cancelled():
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(provider._call_with_breaker(cancelled(), operation="recall"))
+
+    assert provider.status_snapshot()["state"] == "connected"
+
+
+def test_direct_initializes_unknown_and_sdk_remote_marks_connected(tmp_path, monkeypatch):
+    plugin = load_plugin()
+    for key in ("COGNEE_API_URL", "COGNEE_MODE", "COGNEE_DATASET_ID", "COGNEE_USE_SDK_REMOTE"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setenv("COGNEE_ONTOLOGY_PROFILE", "")
+    monkeypatch.setattr(plugin, "import_cognee_safely", lambda: types.SimpleNamespace())
+
+    direct = plugin.CogneeMemoryProvider()
+    direct.initialize(
+        "session-1",
+        hermes_home=str(tmp_path / "direct"),
+        cognee={"api_url": "", "mode": "direct"},
+    )
+    try:
+        assert direct._initialized is True
+        assert direct.status_snapshot()["state"] == "unknown"
+    finally:
+        direct.shutdown()
+
+    class Remote:
+        async def remember(self, **kwargs):
+            return {}
+
+        async def remember_entry(self, **kwargs):
+            return {}
+
+        async def recall(self, **kwargs):
+            return []
+
+        async def improve(self, **kwargs):
+            return {}
+
+        async def forget(self, **kwargs):
+            return {}
+
+    class SDK:
+        async def serve(self, **kwargs):
+            return Remote()
+
+    monkeypatch.setattr(plugin, "import_cognee_safely", lambda: SDK())
+    monkeypatch.setattr(plugin.CogneeMemoryProvider, "_register_sdk_remote_owner", lambda self: None)
+    sdk_remote = plugin.CogneeMemoryProvider()
+    sdk_remote._bridge = _FakeBridgeRun()
+    sdk_remote.initialize(
+        "session-1",
+        hermes_home=str(tmp_path / "sdk"),
+        cognee={
+            "api_url": "http://remote.local",
+            "mode": "sdk-remote",
+            "dataset_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        },
+    )
+    try:
+        assert sdk_remote._initialized is True
+        assert sdk_remote.status_snapshot()["state"] == "connected"
+    finally:
+        sdk_remote.shutdown()
+
+
+def test_shutdown_status_snapshot_does_not_claim_connected(tmp_path):
+    plugin = load_plugin()
+    provider = plugin.CogneeMemoryProvider()
+    provider._agent_home = str(tmp_path)
+    provider._initialized = True
+    provider._set_connection_status("connected", "successful recall")
+
+    provider.shutdown()
+
+    snapshot = provider.status_snapshot()
+    assert snapshot["state"] == "disconnected"
+    assert snapshot["reason"] == "provider shutdown"
+    persisted = json.loads((tmp_path / "cognee-state.json").read_text())
+    assert persisted["connection_status"]["state"] == "disconnected"
+
+
+def test_shutdown_status_snapshot_preserves_initialization_failure(tmp_path):
+    plugin = load_plugin()
+    provider = plugin.CogneeMemoryProvider()
+    provider._agent_home = str(tmp_path)
+    provider._mode_failure = "invalid Cognee profile configuration"
+
+    provider.shutdown()
+
+    snapshot = provider.status_snapshot()
+    assert snapshot["state"] == "disconnected"
+    assert snapshot["reason"] == "invalid Cognee profile configuration"
+    persisted = json.loads((tmp_path / "cognee-state.json").read_text())
+    assert persisted["connection_status"]["reason"] == snapshot["reason"]
+
+
 def test_circuit_breaker_opens_after_threshold():
     plugin = load_plugin()
     breaker = plugin.CircuitBreaker(failure_threshold=2, reset_timeout=60)

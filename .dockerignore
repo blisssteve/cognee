@@ -70,6 +70,9 @@ cognee/**/__pycache__
 
 # Local operational scripts/scratch that are bind-mounted or run from host, not image-built
 patches
+!patches/
+patches/*
+!patches/patch_adapter.py
 pipelines
 plugins
 scripts

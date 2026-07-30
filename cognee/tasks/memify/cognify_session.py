@@ -62,7 +62,10 @@ async def cognify_session(
             await cognee.add(
                 window.text,
                 dataset_id=dataset_id,
-                node_set=["user_sessions_from_cache"],
+                node_set=[
+                    "user_sessions_from_cache",
+                    f"user_sessions_from_cache:{window.session_id}",
+                ],
                 user=user,
             )
             logger.debug("Session data added to cognee with node_set: user_sessions")

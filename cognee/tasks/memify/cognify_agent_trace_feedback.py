@@ -44,7 +44,14 @@ async def cognify_agent_trace_feedback(
 
         logger.info("Processing agent trace content for cognification")
 
-        await cognee.add(data, dataset_id=dataset_id, node_set=[node_set_name], user=user)
+        node_sets = [node_set_name]
+        first_line = data.splitlines()[0].strip()
+        if first_line.startswith("Session ID:"):
+            session_id = first_line.removeprefix("Session ID:").strip()
+            if session_id:
+                node_sets.append(f"{node_set_name}:{session_id}")
+
+        await cognee.add(data, dataset_id=dataset_id, node_set=node_sets, user=user)
         logger.debug(
             "Agent trace content added to cognee with node_set: %s",
             node_set_name,

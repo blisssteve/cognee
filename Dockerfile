@@ -66,6 +66,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     done; \
     uv sync "$@" --extra debug --extra api --extra postgres --extra neo4j --extra llama-index --extra ollama --extra mistral --extra groq --extra anthropic --frozen --no-dev --no-editable
 
+# Apply local compatibility fixes to the separately released FalkorDB adapter.
+# Keep this after the final exact uv sync so a later sync cannot overwrite it.
+COPY ./patches/patch_adapter.py /tmp/patch_adapter.py
+RUN /app/.venv/bin/python /tmp/patch_adapter.py && rm /tmp/patch_adapter.py
+
 FROM python:3.12-slim-bookworm
 
 RUN apt-get update && apt-get install -y \

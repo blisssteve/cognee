@@ -178,6 +178,7 @@ async def _remember_entry(
     entry,
     *,
     dataset_name: str,
+    dataset_id: Optional[UUID],
     session_id: Optional[str],
     user,
     skill_improvement: Optional[dict[str, Any]] = None,
@@ -194,6 +195,7 @@ async def _remember_entry(
         payload = await client.remember_entry(
             entry,
             dataset_name=dataset_name,
+            dataset_id=dataset_id,
             session_id=session_id,
             skill_improvement=skill_improvement,
         )
@@ -219,6 +221,7 @@ async def _remember_entry(
     return await _dispatch_session_entry(
         entry,
         dataset_name=dataset_name,
+        dataset_id=dataset_id,
         session_id=session_id,
         user=user,
         skill_improvement=skill_improvement,
@@ -229,6 +232,7 @@ async def _dispatch_session_entry(
     entry: "MemoryEntry",
     *,
     dataset_name: str,
+    dataset_id: Optional[UUID] = None,
     session_id: Optional[str],
     user,
     skill_improvement: Optional[dict[str, Any]] = None,
@@ -246,6 +250,7 @@ async def _dispatch_session_entry(
         run, dataset = await remember_skill_run_entry(
             entry,
             dataset_name=dataset_name,
+            dataset_id=dataset_id,
             session_id=session_id,
             user=user,
         )
@@ -314,21 +319,32 @@ async def _dispatch_session_entry(
     # (e.g. the dashboard listing) can't match the session via granted
     # dataset reads. We backfill via ensure_and_touch_session, which
     # upserts the row and only sets dataset_id when currently null.
-    try:
-        from uuid import UUID as _UUID
+    from uuid import UUID as _UUID
 
-        from cognee.modules.data.methods.get_authorized_dataset import get_authorized_dataset
-        from cognee.modules.session_lifecycle.metrics import ensure_and_touch_session
+    from cognee.modules.data.methods.get_authorized_dataset import get_authorized_dataset
+    from cognee.modules.data.methods.get_authorized_dataset_by_name import (
+        get_authorized_dataset_by_name,
+    )
+    from cognee.modules.session_lifecycle.metrics import ensure_and_touch_session
 
-        resolved_dataset = None
+    resolved_dataset = None
+    if dataset_id is not None:
+        ds = await get_authorized_dataset(user, dataset_id, "write")
+        if ds is None:
+            raise ValueError(f"Dataset '{dataset_id}' was not found or is not writable")
+        resolved_dataset = ds.id
+        dataset_name = str(ds.name)
+    else:
         try:
-            ds = await get_authorized_dataset(user, dataset_name, "write")
+            ds = await get_authorized_dataset_by_name(dataset_name, user, "write")
             if ds is not None:
                 resolved_dataset = ds.id
+                dataset_name = str(ds.name)
         except Exception:
             # Fall through with None — we still create the session row.
             resolved_dataset = None
 
+    try:
         await ensure_and_touch_session(
             session_id=session_id,
             user_id=_UUID(user_id),
@@ -340,6 +356,7 @@ async def _dispatch_session_entry(
     result = RememberResult(
         status="session_stored",
         dataset_name=dataset_name,
+        dataset_id=str(resolved_dataset) if resolved_dataset is not None else None,
         session_ids=[session_id],
     )
     result.elapsed_seconds = time.monotonic() - result._started_at
@@ -792,13 +809,10 @@ async def remember(
     if isinstance(data, MEMORY_ENTRY_TYPES):
         if dry_run:
             raise ValueError("dry_run is supported for add+cognify remember inputs only.")
-        if dataset_id is not None:
-            raise ValueError(
-                "dataset_id is not supported for typed memory entries; use dataset_name."
-            )
         return await _remember_entry(
             data,
             dataset_name=dataset_name,
+            dataset_id=dataset_id,
             session_id=session_id,
             user=kwargs.get("user"),
             skill_improvement=kwargs.get("skill_improvement"),

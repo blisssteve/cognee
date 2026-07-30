@@ -45,7 +45,7 @@ async def test_cognify_session_success():
         mock_add.assert_called_once_with(
             window.text,
             dataset_id="123",
-            node_set=["user_sessions_from_cache"],
+            node_set=["user_sessions_from_cache", "user_sessions_from_cache:test_session"],
             user=None,
         )
         mock_cognify.assert_called_once_with(datasets=["123"], user=None)
@@ -164,7 +164,7 @@ async def test_cognify_session_with_special_characters():
         mock_add.assert_called_once_with(
             window.text,
             dataset_id="123",
-            node_set=["user_sessions_from_cache"],
+            node_set=["user_sessions_from_cache", "user_sessions_from_cache:test_session"],
             user=None,
         )
         mock_cognify.assert_called_once_with(datasets=["123"], user=None)
@@ -189,7 +189,7 @@ async def test_cognify_session_passes_user_to_add_and_cognify():
         mock_add.assert_called_once_with(
             window.text,
             dataset_id="123",
-            node_set=["user_sessions_from_cache"],
+            node_set=["user_sessions_from_cache", "user_sessions_from_cache:test_session"],
             user=user,
         )
         mock_cognify.assert_called_once_with(datasets=["123"], user=user)

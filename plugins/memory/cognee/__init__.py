@@ -349,6 +349,16 @@ class CogneeAPIClient:
                     raise
         raise last_exc
 
+    async def probe(self, timeout: float = 5.0):
+        """Prove authenticated API connectivity without touching graph data."""
+        return await self._request(
+            "get",
+            f"{self.api_url}/api/v1/users/me",
+            headers=self._auth_header(),
+            timeout=timeout,
+            _retry_safe=False,
+        )
+
     async def remember(
         self,
         data: str,
@@ -894,7 +904,7 @@ class CogneeMemoryProvider(MemoryProvider):
     _TIMEOUT_DEFAULTS: Dict[str, float] = {
         "connect": 30.0,
         "request": 300.0,
-        "recall": 60.0,
+        "recall": 120.0,
         "write": 120.0,
         "improve": 300.0,
         "shutdown": 10.0,
@@ -914,6 +924,9 @@ class CogneeMemoryProvider(MemoryProvider):
         self._api_token: Optional[str] = None
         self._mode = "direct"
         self._mode_failure = ""
+        self._connection_state = "unknown"
+        self._connection_reason = "not initialized"
+        self._connection_checked_at = ""
 
         # Per-provider bridge (no module-global singleton) so teardown of one
         # provider never cancels another's in-flight work.
@@ -922,6 +935,7 @@ class CogneeMemoryProvider(MemoryProvider):
         self._bg_threads: List[threading.Thread] = []
         self._bg_lock = threading.Lock()
         self._state_lock = threading.Lock()
+        self._connection_lock = threading.Lock()
         self._shutting_down = False
 
         self._prefetch_result = ""
@@ -1014,6 +1028,70 @@ class CogneeMemoryProvider(MemoryProvider):
         )
         return _truncate_for_trace(text, 1000)
 
+    def _sanitize_status_reason(self, reason: Any) -> str:
+        """Return a secret-free, bounded provider status reason."""
+        if reason is None:
+            return ""
+        text = str(reason)
+        if self._api_token:
+            text = text.replace(self._api_token, "[REDACTED]")
+        text = re.sub(
+            r"(?i)(authorization|token|api[_-]?key|password|credential)(\s*[=:]\s*)\S+",
+            r"\1\2[REDACTED]",
+            text,
+        )
+        return _truncate_for_trace(text, 1000)
+
+    def _set_connection_status(
+        self,
+        state: str,
+        reason: str = "",
+        *,
+        persist: bool = False,
+    ) -> None:
+        """Update local-only runtime connectivity state for status-bar snapshots."""
+        if state not in {"unknown", "connected", "degraded", "disconnected"}:
+            state = "unknown"
+        with self._connection_lock:
+            self._connection_state = state
+            self._connection_reason = self._sanitize_status_reason(reason)
+            self._connection_checked_at = datetime.now(timezone.utc).isoformat()
+        if persist:
+            self._write_state()
+
+    def status_snapshot(self) -> Dict[str, Any]:
+        """Return a secret-free, local-only Cognee provider connection snapshot.
+
+        This never probes the backend.  It reports only connectivity proven by
+        this provider instance's runtime: an sdk-remote serve() connection or a
+        successful API/direct backend operation through the breaker.
+        """
+        with self._connection_lock:
+            state = self._connection_state or "unknown"
+            reason = self._connection_reason or ""
+            checked_at = self._connection_checked_at
+        if self._cron_skipped:
+            state = "disconnected"
+            reason = "provider inactive in cron context"
+        elif self._shutting_down:
+            state = "disconnected"
+            reason = self._mode_failure or reason or "provider shutdown"
+        elif not self._initialized:
+            state = "disconnected"
+            reason = self._mode_failure or reason or "provider inactive"
+
+        snapshot: Dict[str, Any] = {
+            "name": "cognee",
+            "state": state,
+            "mode": self._mode,
+            "dataset_name": self._dataset_name,
+            "dataset_id": self._dataset_id,
+            "checked_at": checked_at or datetime.now(timezone.utc).isoformat(),
+        }
+        if reason:
+            snapshot["reason"] = self._sanitize_status_reason(reason)
+        return snapshot
+
     def _abort_initialization(self) -> None:
         """Persist inactive state and transactionally release partial resources."""
         self._initialized = False
@@ -1027,7 +1105,10 @@ class CogneeMemoryProvider(MemoryProvider):
                 return
             self._shutting_down = True
             threads = list(self._bg_threads)
+        was_initialized = self._initialized
         self._initialized = False
+        shutdown_reason = "provider shutdown" if was_initialized else (self._mode_failure or "provider shutdown")
+        self._set_connection_status("disconnected", shutdown_reason, persist=True)
         logger.info("Cognee provider shutting down (mode=%s)", self._mode)
         deadline = time.monotonic() + self._timeouts.get("shutdown", 10.0)
         for thread in threads:
@@ -1223,6 +1304,7 @@ class CogneeMemoryProvider(MemoryProvider):
     def initialize(self, session_id: str, **kwargs) -> None:
         try:
             self._mode_failure = ""
+            self._set_connection_status("unknown", "initializing")
             self._agent_context = kwargs.get("agent_context", "primary")
             self._platform = kwargs.get("platform", "cli")
             if self._agent_context in ("cron", "flush") or self._platform == "cron":
@@ -1359,14 +1441,21 @@ class CogneeMemoryProvider(MemoryProvider):
                 self._cognee = import_cognee_safely()
                 if self._cognee is None:
                     self._mode_failure = "direct mode requested but cognee SDK not installed"
+                    self._set_connection_status("disconnected", self._mode_failure)
                     logger.warning("%s; plugin inactive", self._mode_failure)
                     self._abort_initialization()
                     return
+                self._set_connection_status(
+                    "unknown", "direct SDK loaded; no backend operation completed yet"
+                )
             elif self._mode == "api":
                 self._api_client = CogneeAPIClient(
                     api_url=self._api_url,
                     api_token=self._api_token,
                     timeout=self._timeouts["request"],
+                )
+                self._set_connection_status(
+                    "unknown", "API client created; no authenticated backend operation yet"
                 )
                 logger.info("Cognee API client created for %s", self._api_url)
             elif self._mode == "sdk-remote":
@@ -1382,6 +1471,7 @@ class CogneeMemoryProvider(MemoryProvider):
                     self._mode_failure = (
                         "sdk-remote mode requested but cognee SDK/serve unavailable"
                     )
+                    self._set_connection_status("disconnected", self._mode_failure)
                     logger.error("%s; plugin inactive (no fallback)", self._mode_failure)
                     self._abort_initialization()
                     return
@@ -1392,10 +1482,12 @@ class CogneeMemoryProvider(MemoryProvider):
                     )
                     self._validate_sdk_remote_client(self._sdk_remote)
                     self._register_sdk_remote_owner()
+                    self._set_connection_status("connected", "sdk-remote serve connection established")
                     logger.info("Cognee SDK remote client connected to %s", self._api_url)
                 except Exception as e:
                     safe_error = self._safe_error(e)
                     self._mode_failure = f"sdk-remote connect failed: {safe_error}"
+                    self._set_connection_status("disconnected", self._mode_failure)
                     logger.error(
                         "Cognee sdk-remote connect failed; plugin inactive (no fallback): %s",
                         safe_error,
@@ -1412,6 +1504,23 @@ class CogneeMemoryProvider(MemoryProvider):
                 raise RuntimeError("configured ontology profile did not load completely")
 
             self._initialized = True
+            if self._mode == "api" and self._api_client is not None and self._api_token:
+                probe_timeout = min(self._timeouts["connect"], 5.0)
+                try:
+                    self._bridge.run(
+                        self._call_with_breaker(
+                            self._api_client.probe(timeout=probe_timeout),
+                            operation="connection probe",
+                        ),
+                        timeout=probe_timeout + 1.0,
+                    )
+                except Exception as probe_error:
+                    # A temporary backend outage should remain visible in the
+                    # badge without disabling the provider for the whole session.
+                    logger.warning(
+                        "Cognee authenticated connection probe failed; provider remains active: %s",
+                        self._safe_error(probe_error),
+                    )
             self._write_state()
             logger.info(
                 "Cognee initialized (session=%s, mode=%s, dataset=%s, node_set=%s)",
@@ -1424,6 +1533,7 @@ class CogneeMemoryProvider(MemoryProvider):
             safe_error = self._safe_error(e)
             logger.warning("Cognee init failed: %s", safe_error)
             self._mode_failure = f"initialization failed: {safe_error}"
+            self._set_connection_status("disconnected", self._mode_failure)
             self._abort_initialization()
 
     @staticmethod
@@ -1624,6 +1734,7 @@ class CogneeMemoryProvider(MemoryProvider):
             "mode_failure": self._mode_failure,
             "last_improve_error": self._last_improve_error,
             "circuit_breaker": self._circuit_breaker.snapshot(),
+            "connection_status": self.status_snapshot(),
             "stable_session_id": bool(self._stable_session_id),
             "last_verified_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -1675,18 +1786,25 @@ class CogneeMemoryProvider(MemoryProvider):
                 coro.close()
             except AttributeError:
                 pass
+            reason = f"circuit breaker is open; skipped {operation}"
+            self._set_connection_status("disconnected", reason, persist=True)
             raise CogneeCircuitOpenError(
                 f"Cognee backend circuit breaker is open; skipped {operation}"
             )
         try:
             result = await coro
             self._circuit_breaker.record_success()
+            self._set_connection_status("connected", f"successful {operation}", persist=True)
             return result
         except asyncio.CancelledError:
             self._circuit_breaker.record_failure()
+            # Cancellation is not evidence about backend health. Preserve the
+            # last verified connection state instead of showing a false outage.
             raise
-        except Exception:
+        except Exception as exc:
             self._circuit_breaker.record_failure()
+            state = "disconnected" if self._circuit_breaker.is_open else "degraded"
+            self._set_connection_status(state, f"{operation} failed: {self._safe_error(exc)}", persist=True)
             raise
 
     def _remember_options(self) -> Dict[str, Any]:
@@ -1950,10 +2068,15 @@ class CogneeMemoryProvider(MemoryProvider):
                     response.raise_for_status()
                 outcome["status"] = "completed"
                 self._last_improve_error = ""
-                self._write_state()
+                self._set_connection_status("connected", "successful improve trigger", persist=True)
             except Exception as exc:
                 outcome["status"] = "failed"
                 self._last_improve_error = self._safe_error(exc)
+                self._set_connection_status(
+                    "degraded",
+                    f"improve trigger failed: {self._last_improve_error}",
+                    persist=True,
+                )
                 logger.warning(
                     "Cognee background improve trigger failed: %s", self._last_improve_error
                 )
