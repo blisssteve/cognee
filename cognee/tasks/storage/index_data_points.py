@@ -3,6 +3,7 @@ import os
 
 from cognee.shared.logging_utils import get_logger
 from cognee.infrastructure.databases.vector import get_vector_engine_async
+from cognee.infrastructure.databases.vector.embeddings.config import get_embedding_context_config
 from cognee.infrastructure.engine import DataPoint
 
 logger = get_logger("index_data_points")
@@ -14,8 +15,8 @@ def _get_vector_index_concurrency() -> int:
     Indexing a single data item can fan out into many per-type/per-field embedding
     writes. Running every batch concurrently can overwhelm the shared Postgres/
     pgvector pool and make asyncpg connections disappear mid-write. Keep the
-    default bounded, while allowing operators to opt into the old unlimited
-    behavior with ``COGNEE_VECTOR_INDEX_CONCURRENCY=0``.
+    default bounded. ``COGNEE_VECTOR_INDEX_CONCURRENCY=0`` disables this
+    operator-specific cap while leaving the embedding throughput cap active.
     """
 
     raw_value = os.getenv("COGNEE_VECTOR_INDEX_CONCURRENCY", "4")
@@ -33,9 +34,13 @@ async def index_data_points(data_points: list[DataPoint], vector_engine=None):
     """Index data points in the vector engine by creating embeddings for specified fields.
 
     Each data point is grouped by type/field, split into embedding-engine-sized
-    batches, then indexed concurrently. Concurrency is bounded by
-    ``COGNEE_VECTOR_INDEX_CONCURRENCY`` (default 4). Set it to 0 to opt into the
-    old unbounded task fan-out behavior.
+    batches, then indexed concurrently. The embedding throughput setting bounds
+    how many batches run concurrently so that at most
+    ``embedding_max_concurrent_data_points`` data points (default 150, env
+    ``EMBEDDING_MAX_CONCURRENT_DATA_POINTS``) are in flight at once:
+    ``max(1, embedding_max_concurrent_data_points // batch_size)`` concurrent batches.
+    ``COGNEE_VECTOR_INDEX_CONCURRENCY`` (default 4) applies an additional operator
+    cap; setting it to 0 disables only that additional cap.
 
     Args:
         data_points: List of DataPoint objects to index. Each DataPoint's metadata must
@@ -76,6 +81,14 @@ async def index_data_points(data_points: list[DataPoint], vector_engine=None):
 
     batch_size = vector_engine.embedding_engine.get_batch_size()
     vector_index_concurrency = _get_vector_index_concurrency()
+    max_concurrent_data_points = get_embedding_context_config().embedding_max_concurrent_data_points
+    throughput_concurrency = max(1, max_concurrent_data_points // batch_size)
+    effective_concurrency = (
+        min(vector_index_concurrency, throughput_concurrency)
+        if vector_index_concurrency > 0
+        else throughput_concurrency
+    )
+    semaphore = asyncio.Semaphore(effective_concurrency)
 
     batches = [
         (type_name, field_name, points[i : i + batch_size])
@@ -84,24 +97,14 @@ async def index_data_points(data_points: list[DataPoint], vector_engine=None):
         for i in range(0, len(points), batch_size)
     ]
 
-    if vector_index_concurrency > 0:
-        semaphore = asyncio.Semaphore(vector_index_concurrency)
+    async def _index_batch(type_name, field_name, batch_points):
+        async with semaphore:
+            return await vector_engine.index_data_points(type_name, field_name, batch_points)
 
-        async def _index_batch(type_name, field_name, batch_points):
-            async with semaphore:
-                return await vector_engine.index_data_points(type_name, field_name, batch_points)
-
-        tasks = [
-            asyncio.create_task(_index_batch(type_name, field_name, batch_points))
-            for type_name, field_name, batch_points in batches
-        ]
-    else:
-        tasks = [
-            asyncio.create_task(
-                vector_engine.index_data_points(type_name, field_name, batch_points)
-            )
-            for type_name, field_name, batch_points in batches
-        ]
+    tasks = [
+        asyncio.create_task(_index_batch(type_name, field_name, batch_points))
+        for type_name, field_name, batch_points in batches
+    ]
 
     await asyncio.gather(*tasks)
 
