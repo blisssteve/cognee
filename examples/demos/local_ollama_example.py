@@ -34,14 +34,55 @@ os.environ["EMBEDDING_DIMENSIONS"] = "768"
 os.environ["HUGGINGFACE_TOKENIZER"] = "nomic-ai/nomic-embed-text-v1.5"
 
 import cognee  # noqa: E402
+from cognee.context_global_variables import graph_db_config, vector_db_config  # noqa: E402
+from cognee.infrastructure.databases.graph.get_graph_engine import (  # noqa: E402
+    _create_graph_engine,
+)
+from cognee.infrastructure.databases.relational import get_relational_config  # noqa: E402
+from cognee.infrastructure.databases.relational.create_relational_engine import (  # noqa: E402
+    create_relational_engine,
+)
+from cognee.infrastructure.databases.vector.create_vector_engine import (  # noqa: E402
+    _create_vector_engine,
+)
+from cognee.infrastructure.databases.vector.config import get_vectordb_config  # noqa: E402
+from cognee.infrastructure.databases.graph.config import get_graph_config  # noqa: E402
 from cognee.modules.search.types import SearchType  # noqa: E402
 from cognee.infrastructure.llm.config import get_llm_config  # noqa: E402
 
 # Force local embedded stack configuration
+getattr(_create_graph_engine, "cache_clear")()
+getattr(_create_vector_engine, "cache_clear")()
+create_relational_engine.cache_clear()
+graph_db_config.set(None)
+vector_db_config.set(None)
 cognee.config.set_graph_database_provider("kuzu")
-cognee.config.set_vector_db_provider("lancedb")
+cognee.config.set_vector_db_config(
+    {
+        "vector_db_provider": "lancedb",
+        "vector_dataset_database_handler": "lancedb",
+    }
+)
+cognee.config.set_relational_db_config({"db_provider": "sqlite"})
+cognee.config.set_migration_db_config({"migration_db_provider": "sqlite"})
 cognee.config.data_root_directory(str(Path(_DATA_DIR) / "data"))
 cognee.config.system_root_directory(str(Path(_DATA_DIR) / "system"))
+cognee.config.set_vector_db_url(str(Path(_DATA_DIR) / "system" / "databases" / "cognee.lancedb"))
+
+
+def assert_isolated_storage() -> None:
+    """Fail closed before either prune call if this example is not fully local."""
+    providers = {
+        "relational": get_relational_config().db_provider,
+        "graph": get_graph_config().graph_database_provider,
+        "vector": get_vectordb_config().vector_db_provider,
+    }
+    expected = {"relational": "sqlite", "graph": "kuzu", "vector": "lancedb"}
+    if providers != expected:
+        raise RuntimeError(
+            "Refusing to prune because local_ollama_example storage is not isolated: "
+            f"expected {expected}, got {providers}"
+        )
 
 
 SAMPLE_TEXT = """\
@@ -59,8 +100,11 @@ def banner(title: str) -> None:
 
 async def main() -> None:
     # Start from a clean slate in isolated directory
+    assert_isolated_storage()
     await cognee.prune.prune_data()
-    await cognee.prune.prune_system(metadata=True)
+    # The example does not own the process-wide session cache. Never prune it here:
+    # CACHE_ROOT_DIRECTORY / CACHE_BACKEND may still point at a live deployment.
+    await cognee.prune.prune_system(metadata=True, cache=False)
 
     banner("LOCAL PIPELINE: ADD & COGNIFY USING OLLAMA")
     llm_config = get_llm_config()

@@ -141,4 +141,12 @@ async def test_local_ollama_example_executes_offline(monkeypatch):
     ):
         from examples.demos.local_ollama_example import main
 
+        from cognee.infrastructure.databases.relational import get_relational_config
+        from cognee.infrastructure.databases.graph.config import get_graph_config
+        from cognee.infrastructure.databases.vector.config import get_vectordb_config
+
+        assert get_relational_config().db_provider == "sqlite"
+        assert get_graph_config().graph_database_provider == "kuzu"
+        assert get_vectordb_config().vector_db_provider == "lancedb"
+
         await main()
