@@ -1,13 +1,12 @@
 import json
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi import Form, File, UploadFile as UF, Depends
-from typing import Any, List, Optional, Union, Literal, Annotated
+from typing import List, Optional, Union, Literal, Annotated
 from pydantic import AliasChoices, BaseModel, Field, WithJsonSchema
-from cognee.infrastructure.llm.exceptions import LLMPaymentRequiredError
 
 from cognee.memory import QAEntry, TraceEntry, FeedbackEntry, SkillRunEntry
 from cognee.modules.users.models import User
@@ -16,6 +15,7 @@ from cognee.shared.utils import send_telemetry
 from cognee.shared.logging_utils import get_logger
 from cognee.shared.usage_logger import log_usage
 from cognee import __version__ as cognee_version
+from cognee.exceptions import CogneeApiError
 
 logger = get_logger()
 
@@ -84,6 +84,11 @@ async def _import_cogx_archives(
             aggregate["items"] = items
         return jsonable_encoder(aggregate)
     except HTTPException:
+        raise
+    except CogneeApiError:
+        # Cognee errors (e.g. permission denied) carry their own status code
+        # and actionable message; the global handler in cognee/api/client.py
+        # returns them.
         raise
     except (ValueError, tarfile.TarError) as error:
         # Log the detail server-side; the response stays generic so exception
@@ -397,11 +402,10 @@ def get_remember_router() -> APIRouter:
                 )
 
             return jsonable_encoder(result.to_dict())
-        except LLMPaymentRequiredError as error:
-            return JSONResponse(
-                status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                content={"error": "Token budget exhausted", "detail": str(error)},
-            )
+        except CogneeApiError:
+            # Cognee errors carry their own status code and actionable message;
+            # the global handler in cognee/api/client.py returns them.
+            raise
         except ValueError as error:
             logger.error("Remember endpoint validation error: %s", error, exc_info=True)
             return JSONResponse(
@@ -428,13 +432,13 @@ def get_remember_router() -> APIRouter:
             Field(discriminator="type"),
         ]
         dataset_name: str = "main_dataset"
-        dataset_id: Union[UUID, Literal[""], None] = Field(
+        dataset_id: Optional[UUID] = Field(
             default=None,
             validation_alias=AliasChoices("dataset_id", "datasetId"),
             examples=[""],
             description=(
-                "UUID of the target dataset. When provided, this takes precedence over "
-                "dataset_name so typed session entries do not resolve ambiguous duplicate names."
+                "UUID of an existing writable dataset. Takes precedence over dataset_name "
+                "and is required to target a shared dataset by ID."
             ),
         )
         session_id: Optional[str] = Field(
@@ -476,15 +480,13 @@ def get_remember_router() -> APIRouter:
         from cognee.api.v1.remember import remember as cognee_remember
 
         try:
-            remember_kwargs: dict[str, Any] = {"skill_improvement": payload.skill_improvement}
-            if payload.dataset_id:
-                remember_kwargs["dataset_id"] = payload.dataset_id
             result = await cognee_remember(
                 payload.entry,
                 dataset_name=payload.dataset_name,
+                dataset_id=payload.dataset_id,
                 session_id=payload.session_id,
                 user=user,
-                **remember_kwargs,
+                skill_improvement=payload.skill_improvement,
             )
             return jsonable_encoder(result.to_dict())
         except ValueError as error:
@@ -493,6 +495,10 @@ def get_remember_router() -> APIRouter:
         except RuntimeError as error:
             # Session cache unavailable
             return JSONResponse(status_code=503, content={"error": str(error)})
+        except CogneeApiError:
+            # Cognee errors carry their own status code and actionable message;
+            # the global handler in cognee/api/client.py returns them.
+            raise
         except Exception as error:
             logger.error("Remember entry endpoint error: %s", error, exc_info=True)
             return JSONResponse(

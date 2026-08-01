@@ -1,6 +1,7 @@
 from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
@@ -69,6 +70,13 @@ async def test_improve_global_context_index_opt_in(monkeypatch, build_global_con
     global_context_mock = AsyncMock(return_value={"status": "global-context-ok"})
     monkeypatch.setattr(memify_module, "memify", memify_mock)
     monkeypatch.setattr(pipeline_module, "global_context_index_pipeline", global_context_mock)
+    # Write-level dataset resolution hits the relational DB — stub it out.
+    resolved = SimpleNamespace(id=uuid4(), name="docs")
+    monkeypatch.setattr(
+        improve_module,
+        "resolve_authorized_user_datasets",
+        AsyncMock(side_effect=lambda dataset, user: (user, [resolved])),
+    )
 
     user = SimpleNamespace(id="user-id")
 
@@ -108,6 +116,13 @@ async def test_improve_skips_global_context_index_in_background(monkeypatch):
     global_context_mock = AsyncMock(return_value={"status": "global-context-ok"})
     monkeypatch.setattr(memify_module, "memify", memify_mock)
     monkeypatch.setattr(pipeline_module, "global_context_index_pipeline", global_context_mock)
+    # Write-level dataset resolution hits the relational DB — stub it out.
+    resolved = SimpleNamespace(id=uuid4(), name="docs")
+    monkeypatch.setattr(
+        improve_module,
+        "resolve_authorized_user_datasets",
+        AsyncMock(side_effect=lambda dataset, user: (user, [resolved])),
+    )
 
     result = await improve_module.improve(
         dataset="docs",
@@ -157,16 +172,25 @@ async def test_session_improve_bounds_default_enrichment(
     monkeypatch.setattr(improve_module, "_distill_sessions", AsyncMock(return_value=0))
     memify_mock = AsyncMock(return_value={"status": "memify-ok"})
     monkeypatch.setattr(memify_module, "memify", memify_mock)
+    user = SimpleNamespace(id=uuid4())
+    resolved_dataset = SimpleNamespace(id=uuid4(), name="docs")
+    resolve_datasets_mock = AsyncMock(return_value=(user, [resolved_dataset]))
+    monkeypatch.setattr(
+        improve_module,
+        "resolve_authorized_user_datasets",
+        resolve_datasets_mock,
+    )
 
     result = await improve_module.improve(
         dataset="docs",
-        user=SimpleNamespace(id="user-id"),
+        user=user,
         session_ids=["session-1", "session-2"],
         node_name=requested_node_name,
         run_in_background=run_in_background,
     )
 
     assert result == {"status": "memify-ok"}
+    resolve_datasets_mock.assert_awaited_once_with("docs", user)
     assert memify_mock.await_args is not None
     assert memify_mock.await_args.kwargs["node_name"] == expected_node_name
     assert memify_mock.await_args.kwargs["run_in_background"] is run_in_background
