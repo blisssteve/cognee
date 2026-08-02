@@ -1,5 +1,4 @@
 from typing import Optional
-from uuid import UUID
 
 from cognee import memify
 from cognee.context_global_variables import (
@@ -15,6 +14,7 @@ from cognee.tasks.memify import (
     cognify_agent_trace_feedback,
     extract_agent_trace_feedbacks,
 )
+from cognee.modules.data.constants import DEFAULT_DATASET_NAME
 
 logger = get_logger("persist_agent_trace_feedbacks_in_knowledge_graph")
 
@@ -22,7 +22,7 @@ logger = get_logger("persist_agent_trace_feedbacks_in_knowledge_graph")
 async def persist_agent_trace_feedbacks_in_knowledge_graph_pipeline(
     user: User,
     session_ids: Optional[list[str]] = None,
-    dataset: str | UUID = "main_dataset",
+    dataset: str = DEFAULT_DATASET_NAME,
     node_set_name: str = "agent_trace_feedbacks",
     raw_trace_content: bool = False,
     last_n_steps: Optional[int] = None,
@@ -48,9 +48,8 @@ async def persist_agent_trace_feedbacks_in_knowledge_graph_pipeline(
         run_in_background: If True, runs memify asynchronously and returns immediately.
     """
     await set_session_user_context_variable(user)
-    datasets = [dataset] if isinstance(dataset, UUID) else [dataset]
     dataset_to_write = await get_authorized_existing_datasets(
-        user=user, datasets=datasets, permission_type="write"
+        user=user, datasets=[dataset], permission_type="write"
     )
 
     if not dataset_to_write:

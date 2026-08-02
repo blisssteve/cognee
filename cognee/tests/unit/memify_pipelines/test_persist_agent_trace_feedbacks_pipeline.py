@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import pytest
 
@@ -12,6 +13,7 @@ from cognee.memify_pipelines.persist_agent_trace_feedbacks_in_knowledge_graph im
 async def test_persist_agent_trace_feedbacks_pipeline_wires_memify_tasks():
     user = MagicMock()
     user.id = "u1"
+    dataset_id = UUID("c56b7913-dc61-5364-8efb-5a0298e47582")
     authorized_dataset = SimpleNamespace(id="dataset-1", owner_id="owner-1")
 
     with (
@@ -35,7 +37,7 @@ async def test_persist_agent_trace_feedbacks_pipeline_wires_memify_tasks():
         result = await persist_agent_trace_feedbacks_in_knowledge_graph_pipeline(
             user=user,
             session_ids=["s1", "s2"],
-            dataset="main_dataset",
+            dataset=dataset_id,  # type: ignore[arg-type] - runtime helper accepts UUID datasets
             node_set_name="custom_feedbacks",
             raw_trace_content=True,
             last_n_steps=3,
@@ -43,7 +45,11 @@ async def test_persist_agent_trace_feedbacks_pipeline_wires_memify_tasks():
 
     assert result == {"status": "ok"}
     set_user_ctx.assert_awaited_once_with(user)
-    get_authorized_dataset.assert_awaited_once()
+    get_authorized_dataset.assert_awaited_once_with(
+        user=user,
+        datasets=[dataset_id],
+        permission_type="write",
+    )
     set_db_ctx.assert_awaited_once_with("dataset-1", "owner-1")
 
     memify_kwargs = memify_mock.call_args.kwargs
