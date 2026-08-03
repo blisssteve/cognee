@@ -58,6 +58,9 @@ class _LLMClientCacheKey:
     fallback_api_key_cache_key: _SecretCacheKey
     fallback_endpoint: str
     fallback_model: str
+    vision_model: str
+    vision_endpoint: str
+    vision_api_key_cache_key: _SecretCacheKey
     llm_args: Hashable
     azure_use_managed_identity: bool
     llama_cpp_model_path: str | None
@@ -174,6 +177,9 @@ def _build_llm_client_cache_key(llm_config, max_completion_tokens: int) -> _LLMC
         fallback_api_key_cache_key=_secret_cache_key(llm_config.fallback_api_key),
         fallback_endpoint=llm_config.fallback_endpoint,
         fallback_model=llm_config.fallback_model,
+        vision_model=llm_config.vision_model,
+        vision_endpoint=llm_config.vision_endpoint,
+        vision_api_key_cache_key=_secret_cache_key(llm_config.vision_api_key),
         llm_args=_freeze_for_cache(llm_config.llm_args or {}),
         azure_use_managed_identity=llm_config.llm_azure_use_managed_identity,
         llama_cpp_model_path=llm_config.llama_cpp_model_path,
@@ -290,6 +296,9 @@ def _get_llm_client_cached(cache_key: _LLMClientCacheKey) -> LLMInterface:
             fallback_api_key=llm_config.fallback_api_key,
             fallback_endpoint=cache_key.fallback_endpoint,
             fallback_model=cache_key.fallback_model,
+            vision_model=cache_key.vision_model,
+            vision_endpoint=cache_key.vision_endpoint,
+            vision_api_key=llm_config.vision_api_key,
             llm_args=llm_args,
         )
 

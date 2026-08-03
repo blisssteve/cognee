@@ -44,6 +44,9 @@ def _llm_config(**overrides):
         "fallback_api_key": "fallback-secret",
         "fallback_endpoint": "https://fallback.example.test",
         "fallback_model": "fallback-model",
+        "vision_model": "openai/gpt-5.6-luna",
+        "vision_endpoint": "https://openrouter.ai/api/v1",
+        "vision_api_key": "vision-secret",
         "llm_azure_use_managed_identity": False,
         "llm_args": {"extra_body": {"strict": True}, "temperature": 0},
         "llama_cpp_model_path": "/models/test.gguf",
@@ -69,6 +72,9 @@ def test_llm_client_cache_key_covers_adapter_configuration_fields():
         _build_llm_client_cache_key(_llm_config(fallback_api_key="other-fallback"), 1024),
         _build_llm_client_cache_key(_llm_config(fallback_endpoint="https://other.test"), 1024),
         _build_llm_client_cache_key(_llm_config(fallback_model="other-model"), 1024),
+        _build_llm_client_cache_key(_llm_config(vision_model="other-vision-model"), 1024),
+        _build_llm_client_cache_key(_llm_config(vision_endpoint="https://other-vision.test"), 1024),
+        _build_llm_client_cache_key(_llm_config(vision_api_key="other-vision-secret"), 1024),
         _build_llm_client_cache_key(_llm_config(llm_args={"temperature": 1}), 1024),
         _build_llm_client_cache_key(_llm_config(llm_azure_use_managed_identity=True), 1024),
         _build_llm_client_cache_key(_llm_config(), max_completion_tokens=4096),
@@ -85,10 +91,33 @@ def test_llm_client_cache_key_does_not_expose_raw_secrets():
 
     assert "primary-secret" not in rendered_key
     assert "fallback-secret" not in rendered_key
+    assert "vision-secret" not in rendered_key
     assert "primary-secret" not in rendered_dataclass
     assert "fallback-secret" not in rendered_dataclass
+    assert "vision-secret" not in rendered_dataclass
     assert not hasattr(cache_key.api_key_cache_key, "__dict__")
     assert not hasattr(cache_key.fallback_api_key_cache_key, "__dict__")
+    assert not hasattr(cache_key.vision_api_key_cache_key, "__dict__")
+
+
+def test_custom_adapter_receives_separate_vision_configuration(monkeypatch):
+    monkeypatch.setattr(
+        generic_adapter.instructor, "from_litellm", lambda *args, **kwargs: object()
+    )
+    config = _llm_config(llm_provider="custom", llm_instructor_mode="json_mode")
+    token = llm_config_ctx.set(config)
+    _get_llm_client_cached.cache_clear()
+
+    try:
+        client = get_llm_client()
+    finally:
+        llm_config_ctx.reset(token)
+        _get_llm_client_cached.cache_clear()
+
+    assert isinstance(client, generic_adapter.GenericAPIAdapter)
+    assert client.vision_model == "openai/gpt-5.6-luna"
+    assert client.vision_endpoint == "https://openrouter.ai/api/v1"
+    assert client.vision_api_key == "vision-secret"
 
 
 def test_llm_args_cache_representation_is_stable_and_rebuildable():
