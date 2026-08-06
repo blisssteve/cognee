@@ -1,7 +1,7 @@
 """Unit tests for import_memory_source and the remember() MemorySource dispatch.
 
 All tests are pure: no databases, no LLM calls, no network. The three sinks the
-import orchestration can hit (run_custom_pipeline, add, the nested remember)
+import orchestration can hit (run_custom_pipeline, direct ingestion, the nested remember)
 are monkeypatched so each test asserts exactly which of them fire per mode.
 """
 
@@ -23,6 +23,7 @@ from cognee.modules.migration.sources.base import MemorySource
 # fails here because package __init__ files rebind submodule names to
 # same-named functions (e.g. ``cognee.api.v1.remember.remember``).
 add_module = importlib.import_module("cognee.api.v1.add")
+ingest_module = importlib.import_module("cognee.tasks.ingestion.ingest_data")
 migrations_startup_module = importlib.import_module("cognee.modules.migrations.startup")
 pipeline_module = importlib.import_module("cognee.modules.run_custom_pipeline")
 remember_module = importlib.import_module("cognee.api.v1.remember.remember")
@@ -80,6 +81,7 @@ def install_sinks(monkeypatch):
     sinks = SimpleNamespace(
         pipeline_calls=[],
         add_calls=[],
+        ingest_calls=[],
         remember_calls=[],
         graph_flushes=[],
         migration_gate_calls=[],
@@ -97,6 +99,9 @@ def install_sinks(monkeypatch):
         sinks.graph_flushes.append({"nodes": list(data_points), "edges": list(custom_edges or [])})
         return data_points
 
+    async def fake_ingest(data, **kwargs):
+        sinks.ingest_calls.append({"data": data, **kwargs})
+
     async def fake_add(data, **kwargs):
         sinks.add_calls.append({"data": data, **kwargs})
 
@@ -113,13 +118,16 @@ def install_sinks(monkeypatch):
             {
                 "datasets": datasets,
                 "user": user,
-                "writes_before_gate": len(sinks.add_calls) + len(sinks.graph_flushes),
+                "writes_before_gate": (
+                    len(sinks.add_calls) + len(sinks.ingest_calls) + len(sinks.graph_flushes)
+                ),
             }
         )
 
     monkeypatch.setattr(pipeline_module, "run_custom_pipeline", fake_run_custom_pipeline)
     monkeypatch.setattr(storage_module, "add_data_points", fake_add_data_points)
     monkeypatch.setattr(add_module, "add", fake_add)
+    monkeypatch.setattr(ingest_module, "ingest_data", fake_ingest)
     monkeypatch.setattr(remember_module, "remember", fake_remember)
     monkeypatch.setattr(
         migrations_startup_module, "run_migrations_and_block", fake_run_migrations_and_block
@@ -147,10 +155,10 @@ class TestImportMemorySourceModes:
         result = asyncio.run(import_memory_source(source, dataset_name="ds"))
 
         # Re-derive: everything goes through the nested remember (add+cognify);
-        # no direct graph storage, no raw add.
+        # no direct graph storage, no raw ingestion.
         assert len(sinks.remember_calls) == 1
         assert sinks.pipeline_calls == []
-        assert sinks.add_calls == []
+        assert sinks.ingest_calls == []
 
         call = sinks.remember_calls[0]
         assert call["dataset_name"] == "ds"
@@ -179,10 +187,10 @@ class TestImportMemorySourceModes:
         result = asyncio.run(import_memory_source(source, dataset_name="ds"))
 
         # Preserve + replayable: the graph imports through ONE streaming
-        # pipeline task, raw content through chunked add (no cognify), and
+        # pipeline task, raw content through bounded direct ingestion (no cognify), and
         # the nested remember never fires.
         assert len(sinks.pipeline_calls) == 1
-        assert len(sinks.add_calls) == 1
+        assert len(sinks.ingest_calls) == 1
         assert sinks.remember_calls == []
 
         pipeline = sinks.pipeline_calls[0]
@@ -200,10 +208,11 @@ class TestImportMemorySourceModes:
         assert len(edges) == 1
         assert edges[0][2] == "knows"
 
-        add_call = sinks.add_calls[0]
-        assert add_call["dataset_name"] == "ds"
-        assert add_call["node_set"] == ["import:fake"]
-        assert len(add_call["data"]) == 1  # the document, stored raw
+        ingest_call = sinks.ingest_calls[0]
+        assert ingest_call["dataset_name"] == "ds"
+        assert ingest_call["node_set"] == ["import:fake"]
+        assert ingest_call["completed_pipeline_name"] == "add_pipeline"
+        assert len(ingest_call["data"]) == 1  # the document, stored raw
 
         (summary,) = _summary_items(result)
         assert summary["mode"] == "preserve"
@@ -217,6 +226,31 @@ class TestImportMemorySourceModes:
         assert result.pipeline_run_id == "run-123"
         assert result.dataset_name == "ds"
         assert result.elapsed_seconds is not None
+
+    def test_preserve_data_items_use_bounded_direct_ingestion(self, monkeypatch):
+        import cognee.modules.migration.import_source as import_source_module
+
+        sinks = install_sinks(monkeypatch)
+        monkeypatch.setattr(import_source_module, "DATA_ITEMS_PER_INGEST", 2)
+        source = FakeSource(
+            [
+                COGXDocument(
+                    external_system="fake",
+                    external_id=f"d{i}",
+                    content=f"document {i}",
+                )
+                for i in range(5)
+            ],
+            mode="preserve",
+        )
+
+        result = asyncio.run(import_memory_source(source, dataset_name="ds"))
+
+        assert [len(call["data"]) for call in sinks.ingest_calls] == [2, 2, 1]
+        assert all(call["completed_pipeline_name"] == "add_pipeline" for call in sinks.ingest_calls)
+        # Document-only archives need no graph pipeline.
+        assert sinks.pipeline_calls == []
+        assert result.items_processed == 5
 
     def test_preserve_streaming_flushes_in_bounded_batches(self, monkeypatch):
         sinks = install_sinks(monkeypatch)
@@ -283,7 +317,7 @@ class TestImportMemorySourceModes:
         # Hybrid: graph batches are preserved AND raw content is cognified.
         assert len(sinks.pipeline_calls) == 1
         assert len(sinks.remember_calls) == 1
-        assert sinks.add_calls == []
+        assert sinks.ingest_calls == []
 
         call = sinks.remember_calls[0]
         assert call["node_set"] == ["import:fake"]
@@ -310,7 +344,7 @@ class TestImportMemorySourceModes:
 
         asyncio.run(import_memory_source(source, dataset_name="ds", node_set=["custom"]))
 
-        assert sinks.add_calls[0]["node_set"] == ["custom"]
+        assert sinks.ingest_calls[0]["node_set"] == ["custom"]
 
 
 class TestSkippedFacts:
@@ -517,7 +551,7 @@ class TestSocialLayerRestore:
 
         assert ensured == ["owner@example.com"]
         # Every write ran AS the owner, not the calling user.
-        assert all(call.get("user") is owner_stub for call in sinks.add_calls)
+        assert all(call.get("user") is owner_stub for call in sinks.ingest_calls)
         assert all(call.get("user") is owner_stub for call in sinks.pipeline_calls)
         (grant_call,) = grant_calls
         assert grant_call["owner"] is owner_stub
@@ -544,7 +578,7 @@ class TestSocialLayerRestore:
 
         asyncio.run(import_memory_source(source, dataset_name="ds", user=caller))
 
-        assert all(call.get("user") is caller for call in sinks.add_calls)
+        assert all(call.get("user") is caller for call in sinks.ingest_calls)
         assert all(call.get("user") is caller for call in sinks.pipeline_calls)
 
 
@@ -631,7 +665,7 @@ class TestRememberDispatch:
 
         # The guard fires before any local work happens.
         assert sinks.pipeline_calls == []
-        assert sinks.add_calls == []
+        assert sinks.ingest_calls == []
         assert sinks.remember_calls == []
 
     def test_session_id_raises(self, monkeypatch):
@@ -676,5 +710,5 @@ class TestRememberDispatch:
         assert summary["source_system"] == "fake"
         assert summary["mode"] == "preserve"
         assert len(sinks.pipeline_calls) == 1
-        assert len(sinks.add_calls) == 1
+        assert len(sinks.ingest_calls) == 1
         assert sinks.remember_calls == []

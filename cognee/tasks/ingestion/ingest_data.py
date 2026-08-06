@@ -12,6 +12,7 @@ from cognee.modules.ingestion.exceptions import IngestionError
 from cognee.modules.users.models import User
 from cognee.modules.users.methods import get_default_user
 from cognee.modules.users.permissions.methods import get_specific_user_permission_datasets
+from cognee.modules.pipelines.models.DataItemStatus import DataItemStatus
 from cognee.infrastructure.files.utils.open_data_file import open_data_file
 from cognee.infrastructure.files.utils.get_data_file_path import get_data_file_path
 from cognee.modules.data.methods import (
@@ -33,6 +34,7 @@ async def ingest_data(
     dataset_id: UUID = None,
     preferred_loaders: dict[str, dict[str, Any]] = None,
     importance_weight: float = 0.5,
+    completed_pipeline_name: Optional[str] = None,
 ):
     if not user:
         user = await get_default_user()
@@ -83,6 +85,15 @@ async def ingest_data(
 
         db_engine = get_relational_engine()
 
+        def completed_pipeline_status(existing_status: Optional[dict] = None) -> dict:
+            """Build a freshly assigned completion map for direct bulk ingestion."""
+            status = dict(existing_status or {})
+            if completed_pipeline_name:
+                per_dataset = dict(status.get(completed_pipeline_name, {}))
+                per_dataset[str(dataset.id)] = DataItemStatus.DATA_ITEM_PROCESSING_COMPLETED
+                status[completed_pipeline_name] = per_dataset
+            return status
+
         # Pre-loop: compute data_id for every item and cache intermediate results
         # to avoid repeating expensive I/O in the main loop.
         data_point_ids = []
@@ -91,7 +102,12 @@ async def ingest_data(
             underlying_data = data_item.data if isinstance(data_item, DataItem) else data_item
             item_data_id = data_item.data_id if isinstance(data_item, DataItem) else None
 
-            original_file_path = await save_data_item_to_storage(underlying_data)
+            storage_input = (
+                data_item
+                if isinstance(data_item, DataItem) and data_item.literal_text
+                else underlying_data
+            )
+            original_file_path = await save_data_item_to_storage(storage_input)
             actual_file_path = get_data_file_path(original_file_path)
 
             async with open_data_file(actual_file_path) as file:
@@ -189,9 +205,10 @@ async def ingest_data(
                 data_point.node_set = json.dumps(node_set) if node_set else None
                 data_point.tenant_id = user.tenant_id if user.tenant_id else None
                 data_point.label = current_label
+                data_point.pipeline_status = completed_pipeline_status(data_point.pipeline_status)
 
                 if content_changed:
-                    data_point.pipeline_status = {}
+                    data_point.pipeline_status = completed_pipeline_status()
 
                 # Check if data is already in dataset
                 if str(data_point.id) in dataset_data_map:
@@ -220,7 +237,7 @@ async def ingest_data(
                     node_set=json.dumps(node_set) if node_set else None,
                     data_size=original_file_metadata["file_size"],
                     tenant_id=user.tenant_id if user.tenant_id else None,
-                    pipeline_status={},
+                    pipeline_status=completed_pipeline_status(),
                     token_count=-1,
                     label=current_label,
                     importance_weight=importance_weight,

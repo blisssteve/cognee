@@ -1,3 +1,4 @@
+from collections.abc import AsyncGenerator
 from uuid import UUID
 from abc import abstractmethod, ABC
 from typing import Optional, Dict, Any, List, Tuple, Type, Union
@@ -507,6 +508,45 @@ class GraphDBInterface(ABC):
         Retrieve all nodes and edges within the graph.
         """
         raise NotImplementedError
+
+    async def stream_graph_data(
+        self, batch_size: int = 1000
+    ) -> AsyncGenerator[Tuple[List[Node], List[EdgeData]], None]:
+        """Yield ``(nodes, edges)`` batches covering the whole graph exactly once.
+
+        This is the scalable entry point for full-graph export (COGX/JSON/...
+        via ``cognee.export``). The default implementation materializes the
+        entire graph with one ``get_graph_data()`` call and yields it as a
+        single batch — correct for every backend, but it does not help a
+        backend whose single ``get_graph_data()`` query cannot complete within
+        the server's per-query deadline (FalkorDB on large graphs).
+
+        Backends in that situation override this with **bounded, keyset-paged**
+        retrieval: each yielded batch is fetched by its own small query, so no
+        single query scans the whole graph. Override contract:
+
+        - Every node appears in exactly one batch; every directed edge in
+          exactly one batch (anchor each edge on its source node's page/window).
+        - Page by a monotonically advancing cursor (e.g. internal id
+          ``WHERE id > $high_water``), **never** ``SKIP $offset`` — high-SKIP
+          pagination is O(n^2) at large offsets and re-introduces the timeout.
+          Derive the next cursor from the last row of each batch, not from an
+          aggregate (``MAX(id)``/``count()`` scan the whole graph and can hit
+          the per-query deadline the streaming is meant to avoid).
+
+        Snapshot consistency: a stream is a sequence of independent read-only
+        queries, not one transaction. A graph written concurrently can be
+        observed mid-change (a node/edge paged twice or skipped). This is no
+        worse than ``get_graph_data()``, which already issues separate node
+        and edge queries; export is a best-effort point-in-time snapshot.
+
+        Backends that reuse internal ids after deletion (e.g. FalkorDB) add a
+        keyset-specific hazard: under concurrent delete+insert the advancing
+        ``id > $cursor`` can skip a reused-low id or emit a ghost row. Prefer a
+        quiescent graph for COGX exports used as durable backups.
+        """
+        nodes, edges = await self.get_graph_data()
+        yield nodes, edges
 
     @abstractmethod
     async def get_graph_metrics(self, include_optional: bool = False) -> Dict[str, Any]:

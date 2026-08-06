@@ -7,12 +7,28 @@ from unittest.mock import AsyncMock
 import pytest
 
 from cognee.modules.ingestion.exceptions import IngestionError
+from cognee.tasks.ingestion.data_item import DataItem
 from cognee.tasks.ingestion.save_data_item_to_storage import save_data_item_to_storage
 
 # The package __init__ rebinds the name ``save_data_item_to_storage`` to the
 # function, so ``import ... as mod`` would yield the function, not the module.
 # import_module returns the real module object (for patching its globals).
 mod = importlib.import_module("cognee.tasks.ingestion.save_data_item_to_storage")
+
+
+@pytest.mark.asyncio
+async def test_literal_data_item_does_not_fetch_url(monkeypatch):
+    content = "https://docs.example.invalid/must-remain-literal"
+    save_mock = AsyncMock(return_value="literal-file-path")
+    fetch_mock = AsyncMock(side_effect=AssertionError("literal content must not be fetched"))
+    monkeypatch.setattr(mod, "save_data_to_file", save_mock)
+    monkeypatch.setattr(mod, "fetch_page_content", fetch_mock)
+
+    result = await save_data_item_to_storage(DataItem(data=content, literal_text=True))
+
+    assert result == "literal-file-path"
+    save_mock.assert_awaited_once_with(content)
+    fetch_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio

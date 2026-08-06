@@ -14,7 +14,7 @@ Formats:
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from uuid import UUID
 
 from cognee.modules.migration.cogx import (
@@ -132,6 +132,61 @@ async def _stored_migration_revision(dataset_id) -> Optional[str]:
         return None
 
 
+def _write_cogx_batch(writer, nodes, edges) -> None:
+    """Map one batch of graph nodes/edges onto typed COGX records.
+
+    Pure record-mapping, no writer lifecycle: ``_write_cogx`` (whole graph at
+    once) and the streaming export path (batch at a time) both route through
+    here so the mapping can never drift between them.
+    """
+    for node_id, properties in nodes:
+        properties = properties or {}
+        node_type = properties.get("type")
+        if node_type == "Entity" and properties.get("name"):
+            writer.write(
+                COGXEntity(
+                    external_system="cognee",
+                    external_id=str(node_id),
+                    name=properties["name"],
+                    description=properties.get("description"),
+                    created_at=parse_timestamp(properties.get("created_at")),
+                    updated_at=parse_timestamp(properties.get("updated_at")),
+                )
+            )
+        elif node_type == "DocumentChunk" and properties.get("text"):
+            writer.write(
+                COGXDocument(
+                    external_system="cognee",
+                    external_id=str(node_id),
+                    content=properties["text"],
+                    created_at=parse_timestamp(properties.get("created_at")),
+                )
+            )
+            # Also persist the chunk as a raw node: preserve-mode restore
+            # rehydrates it as a graph node so facts referencing the chunk
+            # (e.g. DocumentChunk -contains-> Entity) keep their topology
+            # instead of dangling. The COGXDocument record above carries
+            # the chunk's content for re-derive/cross-provider imports.
+            writer.write_raw_node({"id": str(node_id), **properties})
+        else:
+            writer.write_raw_node({"id": str(node_id), **properties})
+
+    for source, target, relationship, properties in edges:
+        properties = properties or {}
+        writer.write(
+            COGXFact(
+                external_system="cognee",
+                external_id=f"{source}:{relationship}:{target}",
+                subject_ref=str(source),
+                predicate=str(relationship),
+                object_ref=str(target),
+                fact_text=properties.get("edge_text"),
+                valid_at=parse_timestamp(properties.get("valid_at")),
+                invalid_at=parse_timestamp(properties.get("invalid_at")),
+            )
+        )
+
+
 def _write_cogx(
     nodes,
     edges,
@@ -145,52 +200,40 @@ def _write_cogx(
         writer.add_note(f"Exported from Cognee dataset {dataset_name!r}.")
         writer.embedding_model = embedding_model
         writer.migration_revision = migration_revision
-        for node_id, properties in nodes:
-            properties = properties or {}
-            node_type = properties.get("type")
-            if node_type == "Entity" and properties.get("name"):
-                writer.write(
-                    COGXEntity(
-                        external_system="cognee",
-                        external_id=str(node_id),
-                        name=properties["name"],
-                        description=properties.get("description"),
-                        created_at=parse_timestamp(properties.get("created_at")),
-                        updated_at=parse_timestamp(properties.get("updated_at")),
-                    )
-                )
-            elif node_type == "DocumentChunk" and properties.get("text"):
-                writer.write(
-                    COGXDocument(
-                        external_system="cognee",
-                        external_id=str(node_id),
-                        content=properties["text"],
-                        created_at=parse_timestamp(properties.get("created_at")),
-                    )
-                )
-                # Also persist the chunk as a raw node: preserve-mode restore
-                # rehydrates it as a graph node so facts referencing the chunk
-                # (e.g. DocumentChunk -contains-> Entity) keep their topology
-                # instead of dangling. The COGXDocument record above carries
-                # the chunk's content for re-derive/cross-provider imports.
-                writer.write_raw_node({"id": str(node_id), **properties})
-            else:
-                writer.write_raw_node({"id": str(node_id), **properties})
+        _write_cogx_batch(writer, nodes, edges)
 
-        for source, target, relationship, properties in edges:
-            properties = properties or {}
-            writer.write(
-                COGXFact(
-                    external_system="cognee",
-                    external_id=f"{source}:{relationship}:{target}",
-                    subject_ref=str(source),
-                    predicate=str(relationship),
-                    object_ref=str(target),
-                    fact_text=properties.get("edge_text"),
-                    valid_at=parse_timestamp(properties.get("valid_at")),
-                    invalid_at=parse_timestamp(properties.get("invalid_at")),
-                )
-            )
+
+async def _stream_graph_to_cogx(
+    graph_engine,
+    destination: Path,
+    dataset_name: str,
+    embedding_model: Optional[str],
+    migration_revision: Optional[str],
+) -> Tuple[int, int]:
+    """Stream the graph into a COGX archive one bounded batch at a time.
+
+    Each ``stream_graph_data()`` batch is written to the archive before the
+    next is fetched, so the full graph is never held in memory and — on
+    backends whose ``get_graph_data()`` is a single unbounded query — no one
+    query has to scan the whole graph. Returns ``(num_nodes, num_edges)`` for
+    the ``ExportResult`` / manifest counts.
+
+    Ladybug's ``get_graph_data()`` synthesizes ``SELF`` self-loops on edgeless
+    graphs; they are filtered here, per batch, exactly as the non-streaming
+    path does.
+    """
+    with COGXArchiveWriter(destination, source_system="cognee") as writer:
+        writer.add_note(f"Exported from Cognee dataset {dataset_name!r}.")
+        writer.embedding_model = embedding_model
+        writer.migration_revision = migration_revision
+        num_nodes = 0
+        num_edges = 0
+        async for nodes, edges in graph_engine.stream_graph_data():
+            edges = [edge for edge in edges if not (edge[2] == "SELF" and edge[0] == edge[1])]
+            _write_cogx_batch(writer, nodes, edges)
+            num_nodes += len(nodes)
+            num_edges += len(edges)
+        return num_nodes, num_edges
 
 
 async def export_dataset(
@@ -232,13 +275,78 @@ async def export_dataset(
         raise DatasetNotFoundError(message=f"Dataset not found or not readable: {dataset}")
     dataset_obj = datasets[0]
 
+    # COGX manifest metadata is relational/best-effort and independent of the
+    # graph context, so resolve it once up front rather than inside the stream.
+    cogx_embedding_model: Optional[str] = None
+    cogx_migration_revision: Optional[str] = None
+    if format == "cogx":
+        try:
+            from cognee.infrastructure.databases.vector.embeddings.config import (
+                get_embedding_context_config,
+            )
+
+            cogx_embedding_model = get_embedding_context_config().embedding_model
+        except Exception as error:  # noqa: BLE001 — manifest metadata is best effort
+            logger.debug("Could not determine embedding model for manifest: %s", error)
+        cogx_migration_revision = await _stored_migration_revision(dataset_obj.id)
+
+    file_destination: Optional[Path] = None
+    if format != "pydantic":
+        if destination is None:
+            suffix = _FORMAT_SUFFIX.get(format, "")
+            name = f"{dataset_obj.name}_export{suffix}" if suffix else f"{dataset_obj.name}_cogx"
+            file_destination = Path(name)
+        else:
+            file_destination = Path(destination)
+
+    # Retrieve the graph in bounded batches. The default stream_graph_data()
+    # falls back to get_graph_data() (one batch); backends whose single query
+    # cannot scale override it with keyset paging. COGX writes each batch to
+    # disk as it arrives (never holds the whole graph); the other formats
+    # accumulate then emit, still benefiting from the bounded retrieval.
+    num_nodes = 0
+    num_edges = 0
+    nodes: List = []
+    edges: List = []
     async with set_database_global_context_variables(dataset_obj.id, dataset_obj.owner_id):
         graph_engine = await get_graph_engine()
-        nodes, edges = await graph_engine.get_graph_data()
+        if format == "cogx":
+            num_nodes, num_edges = await _stream_graph_to_cogx(
+                graph_engine,
+                file_destination,
+                dataset_obj.name,
+                cogx_embedding_model,
+                cogx_migration_revision,
+            )
+        else:
+            async for node_batch, edge_batch in graph_engine.stream_graph_data():
+                # Ladybug's get_graph_data() synthesizes "SELF" self-loops when
+                # a graph has no edges; they are not real relationships, so no
+                # emitter sees them.
+                edge_batch = [
+                    edge for edge in edge_batch if not (edge[2] == "SELF" and edge[0] == edge[1])
+                ]
+                nodes.extend(node_batch)
+                edges.extend(edge_batch)
 
-    # Ladybug's get_graph_data() synthesizes "SELF" self-loops when a graph
-    # has no edges; they are not real relationships, so no emitter sees them.
-    edges = [edge for edge in edges if not (edge[2] == "SELF" and edge[0] == edge[1])]
+    if format == "cogx":
+        if include_permissions:
+            write_social_layer(file_destination, await _gather_social_layer(dataset_obj))
+        logger.info(
+            "Exported dataset %s: %d nodes, %d edges -> %s (cogx, streamed)",
+            dataset_obj.name,
+            num_nodes,
+            num_edges,
+            file_destination,
+        )
+        return ExportResult(
+            format=format,
+            destination=str(file_destination),
+            dataset_name=dataset_obj.name,
+            dataset_id=str(dataset_obj.id),
+            num_nodes=num_nodes,
+            num_edges=num_edges,
+        )
 
     if format == "pydantic":
         snapshot = build_snapshot(
@@ -258,50 +366,25 @@ async def export_dataset(
         )
         return snapshot
 
-    if destination is None:
-        suffix = _FORMAT_SUFFIX.get(format, "")
-        destination = f"{dataset_obj.name}_export{suffix}" if suffix else f"{dataset_obj.name}_cogx"
-    destination = Path(destination)
-
-    if format == "cogx":
-        embedding_model = None
-        try:
-            from cognee.infrastructure.databases.vector.embeddings.config import (
-                get_embedding_context_config,
-            )
-
-            embedding_model = get_embedding_context_config().embedding_model
-        except Exception as error:  # noqa: BLE001 — manifest metadata is best effort
-            logger.debug("Could not determine embedding model for manifest: %s", error)
-        _write_cogx(
-            nodes,
-            edges,
-            destination,
-            dataset_obj.name,
-            embedding_model=embedding_model,
-            migration_revision=await _stored_migration_revision(dataset_obj.id),
-        )
-        if include_permissions:
-            write_social_layer(destination, await _gather_social_layer(dataset_obj))
-    elif format == "json":
-        write_json(nodes, edges, destination)
+    if format == "json":
+        write_json(nodes, edges, file_destination)
     elif format == "graphml":
-        write_graphml(nodes, edges, destination)
+        write_graphml(nodes, edges, file_destination)
     elif format == "cypher":
-        write_cypher(nodes, edges, destination)
+        write_cypher(nodes, edges, file_destination)
 
     logger.info(
         "Exported dataset %s: %d nodes, %d edges -> %s (%s)",
         dataset_obj.name,
         len(nodes),
         len(edges),
-        destination,
+        file_destination,
         format,
     )
 
     return ExportResult(
         format=format,
-        destination=str(destination),
+        destination=str(file_destination),
         dataset_name=dataset_obj.name,
         dataset_id=str(dataset_obj.id),
         num_nodes=len(nodes),

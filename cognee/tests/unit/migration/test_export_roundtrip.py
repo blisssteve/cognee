@@ -411,8 +411,16 @@ class TestExportDatasetSelfLoops:
         async def fake_get_graph_data():
             return nodes, edges + self_loops
 
+        async def fake_stream_graph_data(batch_size: int = 1000):
+            # export_dataset now streams; yield one batch shaped like
+            # get_graph_data() (SELF loops included) so the filter is exercised.
+            yield nodes, edges + self_loops
+
         async def fake_get_graph_engine():
-            return SimpleNamespace(get_graph_data=fake_get_graph_data)
+            return SimpleNamespace(
+                get_graph_data=fake_get_graph_data,
+                stream_graph_data=fake_stream_graph_data,
+            )
 
         async def fake_get_authorized_existing_datasets(datasets, permission, user):
             return [dataset]

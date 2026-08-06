@@ -519,6 +519,19 @@ class TestTranslateRecords:
         second = translate_records(self._records(), "re-derive").data_items[0]
         assert first.data_id == second.data_id
 
+    def test_archive_content_is_marked_literal(self):
+        record = COGXDocument(
+            external_system="cognee",
+            external_id="url-shaped-content",
+            content="https://docs.example.invalid/must-not-be-fetched",
+        )
+
+        item = loader.data_item_from_record(record)
+
+        assert item is not None
+        assert item.literal_text is True
+        assert item.data == record.content
+
     def test_preserve_mode(self):
         result = translate_records(self._records(), "preserve")
         assert result.cognify_data_items is False

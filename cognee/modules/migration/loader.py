@@ -109,6 +109,7 @@ def _data_item_for(record: COGXRecord, content: str, label: Optional[str] = None
         label=label,
         external_metadata=_record_external_metadata(record),
         data_id=record_data_id(record),
+        literal_text=True,
     )
 
 

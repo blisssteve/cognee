@@ -26,6 +26,13 @@ settings = SaveDataSettings()
 
 
 async def save_data_item_to_storage(data_item: Union[BinaryIO, str, Any]) -> str:
+    if isinstance(data_item, DataItem):
+        if data_item.literal_text:
+            if not isinstance(data_item.data, str):
+                raise IngestionError(message="DataItem.literal_text requires a string payload.")
+            return await save_data_to_file(data_item.data)
+        return await save_data_item_to_storage(data_item.data)
+
     if "llama_index" in str(type(data_item)):
         # Dynamic import is used because the llama_index module is optional.
         from .transform_data import get_data_from_llama_index
@@ -112,10 +119,6 @@ async def save_data_item_to_storage(data_item: Union[BinaryIO, str, Any]) -> str
 
         # data is text, save it to data storage and return the file path
         return await save_data_to_file(data_item)
-
-    if isinstance(data_item, DataItem):
-        # If instance is DataItem use the underlying data
-        return await save_data_item_to_storage(data_item.data)
 
     # data is not a supported type
     raise IngestionError(message=f"Data type not supported: {type(data_item)}")
