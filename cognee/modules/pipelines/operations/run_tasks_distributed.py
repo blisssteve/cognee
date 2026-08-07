@@ -24,7 +24,7 @@ from cognee.modules.users.methods import get_default_user
 from cognee.shared.logging_utils import get_logger
 from cognee.modules.users.models import User
 from cognee.modules.pipelines.exceptions import PipelineRunFailedError
-from cognee.tasks.ingestion import resolve_data_directories
+from cognee.tasks.ingestion.resolve_data_directories import resolve_data_directories
 from cognee.context_global_variables import set_database_global_context_variables
 from cognee.infrastructure.databases.vector.embeddings.config import EmbeddingConfig
 from cognee.infrastructure.llm.config import LLMConfig

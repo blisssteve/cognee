@@ -108,6 +108,26 @@ async def test_cognify_agent_trace_feedback_add_failure():
 
 
 @pytest.mark.asyncio
+async def test_cognify_agent_trace_feedback_does_not_cognify_partial_list_add():
+    documents = [
+        "Session ID: session_a\n\nfeedback A",
+        "Session ID: session_b\n\nfeedback B",
+    ]
+
+    with (
+        patch("cognee.add", new_callable=AsyncMock) as mock_add,
+        patch("cognee.cognify", new_callable=AsyncMock) as mock_cognify,
+    ):
+        mock_add.side_effect = [None, Exception("Second add failed")]
+
+        with pytest.raises(CogneeSystemError, match="Failed to cognify agent trace content"):
+            await cognify_agent_trace_feedback(documents, dataset_id="123")
+
+    assert mock_add.await_count == 2
+    mock_cognify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_cognify_agent_trace_feedback_cognify_failure():
     trace_content = "Session ID: trace_session\n\nfeedback"
 
@@ -119,3 +139,75 @@ async def test_cognify_agent_trace_feedback_cognify_failure():
 
         with pytest.raises(CogneeSystemError, match="Failed to cognify agent trace content"):
             await cognify_agent_trace_feedback(trace_content)
+
+
+@pytest.mark.asyncio
+async def test_cognify_agent_trace_feedback_handles_list_of_session_documents():
+    """The extractor yields one document per session; a list must add each document with its
+    own session-specific node set and run cognify once."""
+    documents = [
+        "Session ID: session_a\n\nfeedback A",
+        "Session ID: session_b\n\nfeedback B",
+    ]
+
+    with (
+        patch("cognee.add", new_callable=AsyncMock) as mock_add,
+        patch("cognee.cognify", new_callable=AsyncMock) as mock_cognify,
+    ):
+        await cognify_agent_trace_feedback(documents, dataset_id="123")
+
+    assert mock_add.call_count == 2
+    mock_add.assert_any_call(
+        documents[0],
+        dataset_id="123",
+        node_set=["agent_trace_feedbacks", "agent_trace_feedbacks:session_a"],
+        user=None,
+    )
+    mock_add.assert_any_call(
+        documents[1],
+        dataset_id="123",
+        node_set=["agent_trace_feedbacks", "agent_trace_feedbacks:session_b"],
+        user=None,
+    )
+    mock_cognify.assert_called_once_with(datasets=["123"], user=None)
+
+
+@pytest.mark.asyncio
+async def test_cognify_agent_trace_feedback_skips_empty_entries_in_list():
+    """Malformed/empty entries inside a list are skipped; only valid documents are added."""
+    documents = ["", "   \n  ", "Session ID: only_valid\n\nfeedback"]
+
+    with (
+        patch("cognee.add", new_callable=AsyncMock) as mock_add,
+        patch("cognee.cognify", new_callable=AsyncMock) as mock_cognify,
+    ):
+        await cognify_agent_trace_feedback(documents, dataset_id="123")
+
+    mock_add.assert_called_once_with(
+        "Session ID: only_valid\n\nfeedback",
+        dataset_id="123",
+        node_set=["agent_trace_feedbacks", "agent_trace_feedbacks:only_valid"],
+        user=None,
+    )
+    mock_cognify.assert_called_once_with(datasets=["123"], user=None)
+
+
+@pytest.mark.asyncio
+async def test_cognify_agent_trace_feedback_does_not_mutate_caller_list():
+    documents = ["Session ID: session_a\n\nfeedback A", "  ", ""]
+    original = list(documents)
+
+    with (
+        patch("cognee.add", new_callable=AsyncMock),
+        patch("cognee.cognify", new_callable=AsyncMock),
+    ):
+        await cognify_agent_trace_feedback(documents, dataset_id="123")
+
+    assert documents == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [[], [""], ["   \n\t  ", ""]])
+async def test_cognify_agent_trace_feedback_rejects_empty_list(value):
+    with pytest.raises(CogneeValidationError, match="Agent trace content cannot be empty"):
+        await cognify_agent_trace_feedback(value)
