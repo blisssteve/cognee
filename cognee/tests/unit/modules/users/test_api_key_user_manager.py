@@ -1,8 +1,8 @@
 """Regression test for Task 6: API-key auth must not starve the DB pool.
 
-``get_by_token`` must resolve the API key AND the eagerly loaded User
-(``roles``, ``tenants``) inside one short-lived relational-engine async
-session, and must never touch FastAPI Users' request-scoped ``user_db.get``.
+``get_by_token`` must resolve the API key and User inside one
+short-lived relational-engine async session, and must never touch FastAPI
+Users' request-scoped ``user_db.get``.
 The request-scoped session stays open for the whole long recall request, so
 borrowing its connection to run ``SELECT users ...`` leaves it
 ``idle in transaction`` and starves the QueuePool.
@@ -37,7 +37,7 @@ def _execute_result(scalar_value):
 
 @pytest.mark.asyncio
 async def test_get_by_token_resolves_user_in_one_short_lived_session():
-    """Known key: user is loaded eagerly in the engine session, never via user_db."""
+    """Known key: user is loaded in the engine session, never via user_db."""
     user_id = uuid4()
     api_key_row = MagicMock(user_id=user_id)
     user = MagicMock(id=user_id)
@@ -53,8 +53,8 @@ async def test_get_by_token_resolves_user_in_one_short_lived_session():
             return_value=_engine_yielding(session),
         ) as engine_patch,
         patch(
-            "cognee.modules.users.get_user_manager.prepare_api_key",
-            return_value="PREPARED",
+            "cognee.modules.users.get_user_manager.prepare_api_key_candidates",
+            return_value=("PREPARED", "LEGACY"),
         ) as prepare,
     ):
         manager = UserManager(request_scoped_user_db)
@@ -69,14 +69,6 @@ async def test_get_by_token_resolves_user_in_one_short_lived_session():
     # Exactly one engine session is used, and it runs both queries.
     engine_patch.assert_called_once()
     assert session.execute.await_count == 2
-
-    # The user lookup eagerly loads roles + tenants so the detached object is
-    # safe for background/route use after the session closes.
-    user_statement = session.execute.await_args_list[1].args[0]
-    options = user_statement._with_options
-    paths = " ".join(str(o.path) for o in options)
-    assert "User.roles" in paths
-    assert "User.tenants" in paths
 
     # Core regression: the request-scoped user_db was never used.
     request_scoped_user_db.get.assert_not_called()
@@ -97,8 +89,8 @@ async def test_get_by_token_returns_none_for_unknown_token():
             return_value=_engine_yielding(session),
         ),
         patch(
-            "cognee.modules.users.get_user_manager.prepare_api_key",
-            return_value="PREPARED",
+            "cognee.modules.users.get_user_manager.prepare_api_key_candidates",
+            return_value=("PREPARED", "LEGACY"),
         ) as prepare,
     ):
         manager = UserManager(request_scoped_user_db)

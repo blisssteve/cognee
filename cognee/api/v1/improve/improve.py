@@ -280,6 +280,16 @@ async def improve(
                     enrichment_node_name,
                 )
 
+            # The default memify tasks never read the projected graph: they
+            # stream triplets straight from the graph DB (or no-op). For an
+            # unscoped default improve, pass a non-empty sentinel so memify
+            # skips the full-graph projection. Preserve explicit/session node
+            # scoping and custom tasks/data because those may consume it.
+            if enrichment_node_name is None and not any(
+                kwargs.get(key) for key in ("extraction_tasks", "enrichment_tasks", "data")
+            ):
+                kwargs["data"] = [{}]
+
             result = await memify(
                 dataset=dataset,
                 node_name=enrichment_node_name,

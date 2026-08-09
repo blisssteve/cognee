@@ -380,7 +380,13 @@ class GenericAPIAdapter(LLMInterface):
         before_sleep=before_sleep_log(logger, logging.WARNING),
         reraise=True,
     )
-    async def transcribe_image(self, input: str, **kwargs: Any) -> litellm.ModelResponse:
+    async def transcribe_image(
+        self,
+        input: str,
+        prompt: str | None = None,
+        max_completion_tokens: int | None = None,
+        reasoning_effort: str | None = None,
+    ) -> litellm.ModelResponse:
         """
         Generate a transcription of an image from a user query.
 
@@ -390,6 +396,9 @@ class GenericAPIAdapter(LLMInterface):
         Parameters:
         -----------
             - input: The path to the image file that needs to be transcribed.
+            - prompt: Optional extraction instruction; falls back to "What's in this image?".
+            - max_completion_tokens: Optional length cap; falls back to 300 when omitted.
+            - reasoning_effort: Optional reasoning-effort hint; dropped on models without reasoning.
 
         Returns:
         --------
@@ -410,7 +419,7 @@ class GenericAPIAdapter(LLMInterface):
                         "content": [
                             {
                                 "type": "text",
-                                "text": "What's in this image?",
+                                "text": prompt or "What's in this image?",
                             },
                             {
                                 "type": "image_url",
@@ -423,8 +432,9 @@ class GenericAPIAdapter(LLMInterface):
                 ],
                 api_key=self.vision_api_key,
                 api_base=self.vision_endpoint,
-                max_tokens=300,
-                **kwargs,
+                api_version=self.api_version,
+                max_completion_tokens=max_completion_tokens or 300,
+                reasoning_effort=reasoning_effort,
+                drop_params=True,
             )
-
         return response

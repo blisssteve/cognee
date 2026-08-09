@@ -4,7 +4,6 @@ import json
 import uuid
 import logging
 from sqlalchemy import select
-from sqlalchemy.orm import selectinload
 from typing import Optional
 from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
@@ -16,7 +15,7 @@ from contextlib import asynccontextmanager
 from .models import User
 from .get_user_db import get_user_db
 from cognee.modules.users.models.UserApiKey import UserApiKey
-from cognee.modules.users.api_key.hash_api_key import prepare_api_key
+from cognee.modules.users.api_key.hash_api_key import prepare_api_key_candidates
 from cognee.infrastructure.databases.relational import get_relational_engine
 
 logger = logging.getLogger(__name__)
@@ -73,33 +72,28 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
 
     async def get_by_token(self, token: str) -> Optional[User]:
         relational_engine = get_relational_engine()
-        prepared_api_key = prepare_api_key(token)
+        prepared_api_keys = prepare_api_key_candidates(token)
 
+        # Resolve the API key AND the user in a single short-lived session, then
+        # release the connection. The previous code called self.get() while this
+        # session was open; self.get() borrows the request-scoped user_db session,
+        # which then holds its own connection "idle in transaction" for the whole
+        # request (across the slow completion call). Every concurrent authenticated
+        # request therefore pinned two pooled connections at once, a circular wait
+        # that deadlocks the pool once concurrency reaches its size and strands
+        # backends "idle in transaction" (issue #4197). Using one session, released
+        # immediately, keeps auth to a single connection held only for the lookup.
         async with relational_engine.get_async_session() as session:
             user_api_key = (
-                await session.execute(select(UserApiKey).filter_by(api_key=prepared_api_key))
-            ).scalar()
-
-            if not user_api_key:
-                return None
-
-            # Resolve the user — with roles/tenants eager-loaded — inside this
-            # same short-lived session. Deliberately NOT calling self.get /
-            # user_db.get: those run on FastAPI Users' request-scoped session,
-            # which would hold its connection idle-in-transaction for the whole
-            # long request and starve the pool.
-            user = (
                 await session.execute(
-                    select(User)
-                    .options(selectinload(User.roles), selectinload(User.tenants))
-                    .where(User.id == user_api_key.user_id)
+                    select(UserApiKey).where(UserApiKey.api_key.in_(prepared_api_keys))
                 )
             ).scalar()
 
-            if not user:
-                raise exceptions.UserNotExists()
+            if user_api_key is None:
+                return None
 
-            return user
+            return (await session.execute(select(User).filter_by(id=user_api_key.user_id))).scalar()
 
 
 async def get_user_manager(user_db: SQLAlchemyUserDatabase = Depends(get_user_db)):

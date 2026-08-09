@@ -332,22 +332,20 @@ class DatabaseContextManager:
         g_cfg = get_graph_context_config()
         if g_cfg.get("graph_database_subprocess_enabled"):
             from cognee.infrastructure.databases.graph.get_graph_engine import (
-                evict_graph_engine,
-                is_graph_engine_cached,
+                graph_engine_cache,
             )
 
-            if is_graph_engine_cached(**g_cfg):
-                evict_graph_engine(**g_cfg)
+            if graph_engine_cache.is_cached(**g_cfg):
+                graph_engine_cache.evict(**g_cfg)
 
         v_cfg = get_vectordb_context_config()
         if v_cfg.get("vector_db_subprocess_enabled"):
             from cognee.infrastructure.databases.vector.create_vector_engine import (
-                evict_vector_engine,
-                is_vector_engine_cached,
+                vector_engine_cache,
             )
 
-            if is_vector_engine_cached(**v_cfg):
-                evict_vector_engine(**v_cfg)
+            if vector_engine_cache.is_cached(**v_cfg):
+                vector_engine_cache.evict(**v_cfg)
 
         from cognee.infrastructure.databases.dataset_queue import dataset_queue
 
