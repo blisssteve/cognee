@@ -74,6 +74,7 @@ class OllamaAPIAdapter(LLMInterface):
         vision_model: str | None = None,
         vision_endpoint: str | None = None,
         vision_api_key: str | None = None,
+        ollama_num_ctx: int | None = None,
     ) -> None:
         self.name = name
         self.model = model.removeprefix("ollama/") if model.startswith("ollama/") else model
@@ -84,6 +85,7 @@ class OllamaAPIAdapter(LLMInterface):
         self.vision_model = vision_model if vision_model else model
         self.vision_endpoint = vision_endpoint if vision_endpoint else endpoint
         self.vision_api_key = vision_api_key if vision_api_key else api_key
+        self.ollama_num_ctx = ollama_num_ctx
 
         self.instructor_mode = instructor_mode if instructor_mode else self.default_instructor_mode
 
@@ -124,6 +126,11 @@ class OllamaAPIAdapter(LLMInterface):
             - BaseModel: A structured output that conforms to the specified response model.
         """
         merged_kwargs = {**self.llm_args, **kwargs}
+
+        if self.ollama_num_ctx is not None:
+            extra_body = merged_kwargs.get("extra_body", {}) or {}
+            if "num_ctx" not in extra_body:
+                merged_kwargs["extra_body"] = {**extra_body, "num_ctx": self.ollama_num_ctx}
 
         # A plain string needs no schema — skip instructor and hit the OpenAI-
         # compatible endpoint directly. Instructor's JSON/tool-call schemas cause

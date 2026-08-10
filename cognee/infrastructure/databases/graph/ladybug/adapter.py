@@ -50,6 +50,17 @@ from cognee.modules.observability.tracing import (
 
 logger = get_logger()
 
+
+# Rows per bulk MERGE statement (same convention as the Postgres/Turso
+# adapters' _WRITE_CHUNK_SIZE). Bulk node/edge writes are split into chunks of
+# this size so no single statement can exceed the subprocess engine's per-call
+# deadline on large graphs (e.g. code-graph ingests with tens of thousands of
+# facts). Each chunk is its own statement; the writes are idempotent MERGEs
+# and failed runs are swept by the pipeline rollback ledger, so partial
+# progress is safe. Does not change how many data points the pipeline batches.
+_WRITE_CHUNK_SIZE = 2000
+
+
 DEFAULT_KUZU_BUFFER_POOL_SIZE = 1 << 35  # 32 GB (must be a power of 2 for Kuzu)
 DEFAULT_KUZU_MAX_DB_SIZE = 1 << 35  # 32 GB (must be a power of 2 for Kuzu)
 
@@ -1151,46 +1162,35 @@ class LadybugAdapter(GraphDBInterface):
                 )
 
             if node_params:
-                # Ladybug can raise a primary-key duplicate for a batched UNWIND
-                # MERGE when it targets an existing ``Node(id PRIMARY KEY)`` row.
-                # Deduplicate the input batch, then issue one MERGE per node.
-                # Each statement performs the existence test and create/update
-                # atomically; a separate read/split/create flow has a TOCTOU
-                # window between MATCH and CREATE.
-                node_params_by_id = {node["id"]: node for node in node_params}
-                node_params = list(node_params_by_id.values())
-
-                provenance_params = (
-                    _provenance_fold_params(source_ref_key, pipeline_run_id)
-                    if source_ref_key is not None
-                    else {}
-                )
-
+                # Batch merge nodes
                 merge_query = """
-                MERGE (n:Node {id: $node.id})
+                UNWIND $nodes AS node
+                MERGE (n:Node {id: node.id})
                 ON CREATE SET
-                    n.name = $node.name,
-                    n.type = $node.type,
-                    n.properties = $node.properties,
-                    n.created_at = timestamp($node.created_at),
-                    n.updated_at = timestamp($node.updated_at)
+                    n.name = node.name,
+                    n.type = node.type,
+                    n.properties = node.properties,
+                    n.created_at = timestamp(node.created_at),
+                    n.updated_at = timestamp(node.updated_at)
                 ON MATCH SET
-                    n.name = $node.name,
-                    n.type = $node.type,
-                    n.properties = $node.properties,
-                    n.updated_at = timestamp($node.updated_at)
+                    n.name = node.name,
+                    n.type = node.type,
+                    n.properties = node.properties,
+                    n.updated_at = timestamp(node.updated_at)
                 """
+                extra_params = {}
                 if source_ref_key is not None:
                     merge_query += _provenance_fold_clause("n")
+                    extra_params = _provenance_fold_params(source_ref_key, pipeline_run_id)
 
-                for node_param in node_params:
-                    await self.query(
-                        merge_query,
-                        {"node": node_param, **provenance_params},
-                    )
-
+                total = len(node_params)
+                for start in range(0, total, _WRITE_CHUNK_SIZE):
+                    chunk = node_params[start : start + _WRITE_CHUNK_SIZE]
+                    await self.query(merge_query, {"nodes": chunk, **extra_params})
+                    if total > _WRITE_CHUNK_SIZE:
+                        logger.info("Merged nodes %d/%d", start + len(chunk), total)
                 await self.checkpoint()
-                logger.debug(f"Processed {len(node_params)} nodes in batch")
+                logger.debug(f"Processed {total} nodes in batch")
 
         except Exception as e:
             logger.error(f"Failed to add nodes in batch: {e}")
@@ -1937,10 +1937,12 @@ class LadybugAdapter(GraphDBInterface):
                 for from_node, to_node, relationship_name, properties in edges
             ]
 
+            # Property-map matches (primary-key index seeks) instead of a
+            # cartesian MATCH + WHERE, which planned as a scan on large graphs.
             query = """
             UNWIND $edges AS edge
-            MATCH (from:Node), (to:Node)
-            WHERE from.id = edge.from_id AND to.id = edge.to_id
+            MATCH (from:Node {id: edge.from_id})
+            MATCH (to:Node {id: edge.to_id})
             MERGE (from)-[r:EDGE {
                 relationship_name: edge.relationship_name
             }]->(to)
@@ -1952,12 +1954,17 @@ class LadybugAdapter(GraphDBInterface):
                 r.updated_at = timestamp(edge.updated_at),
                 r.properties = edge.properties
             """
-            query_params = {"edges": edge_params}
+            extra_params = {}
             if source_ref_key is not None:
                 query += _provenance_fold_clause("r")
-                query_params.update(_provenance_fold_params(source_ref_key, pipeline_run_id))
+                extra_params = _provenance_fold_params(source_ref_key, pipeline_run_id)
 
-            await self.query(query, query_params)
+            total = len(edge_params)
+            for start in range(0, total, _WRITE_CHUNK_SIZE):
+                chunk = edge_params[start : start + _WRITE_CHUNK_SIZE]
+                await self.query(query, {"edges": chunk, **extra_params})
+                if total > _WRITE_CHUNK_SIZE:
+                    logger.info("Merged edges %d/%d", start + len(chunk), total)
             await self.checkpoint()
 
         except Exception as e:
