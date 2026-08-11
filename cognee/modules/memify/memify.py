@@ -175,10 +175,12 @@ async def memify(
         resolved_enrichment_tasks = get_default_memify_enrichment_tasks()
 
     # Resolve HTTP/API string task references after defaults are applied.
-    extraction_tasks = _resolve_task_list(extraction_tasks)
-    enrichment_tasks = _resolve_task_list(enrichment_tasks)
+    # Operate on the resolved/defaulted lists — the original parameters may be
+    # None when the caller omitted them, and _resolve_task_list cannot iterate None.
+    resolved_extraction_tasks = _resolve_task_list(resolved_extraction_tasks)
+    resolved_enrichment_tasks = _resolve_task_list(resolved_enrichment_tasks)
 
-    if _task_list_contains(extraction_tasks, "get_entities_with_neighborhood"):
+    if _task_list_contains(resolved_extraction_tasks, "get_entities_with_neighborhood"):
         data = _merge_node_name_into_data(data, node_name)
 
     await setup()

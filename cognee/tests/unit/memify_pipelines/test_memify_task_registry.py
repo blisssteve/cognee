@@ -78,3 +78,57 @@ async def test_memify_rejects_unknown_task_name_before_running():
 
     with pytest.raises(CogneeValidationError, match="Unknown memify task name"):
         await memify(enrichment_tasks=["not_a_task"])
+
+
+@pytest.mark.asyncio
+async def test_memify_omitted_tasks_uses_defaults_without_iterating_none():
+    """Regression test for 'NoneType' object is not iterable.
+
+    When ``memify()`` is called with no ``extraction_tasks`` or
+    ``enrichment_tasks`` (both default to ``None``), the function must
+    substitute the default task lists for *all* downstream operations —
+    task-list resolution, task inspection, and pipeline execution — rather
+    than attempting to iterate the original ``None`` values.
+    """
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from cognee.modules.memify import memify
+
+    async def _sentinel_extraction(data):
+        return data
+
+    async def _sentinel_enrichment(data):
+        return data
+
+    extraction_default = Task(_sentinel_extraction)
+    enrichment_default = Task(_sentinel_enrichment)
+
+    captured_tasks = []
+
+    async def fake_pipeline_executor(**kwargs):
+        captured_tasks.extend(kwargs.get("tasks", []))
+        return {}
+
+    with patch("cognee.modules.memify.memify.setup", new_callable=AsyncMock), patch(
+        "cognee.modules.memify.memify.resolve_authorized_user_datasets",
+        new_callable=AsyncMock,
+        return_value=(MagicMock(name="user"), [MagicMock(name="dataset")]),
+    ), patch(
+        "cognee.modules.memify.memify.get_pipeline_executor",
+        return_value=fake_pipeline_executor,
+    ), patch(
+        "cognee.modules.memify.memify.get_default_memify_extraction_tasks",
+        return_value=[extraction_default],
+    ), patch(
+        "cognee.modules.memify.memify.get_default_memify_enrichment_tasks",
+        return_value=[enrichment_default],
+    ):
+        # Must not raise TypeError: 'NoneType' object is not iterable
+        await memify(data="sample data")
+
+    assert extraction_default in captured_tasks, (
+        "default extraction task must reach the pipeline"
+    )
+    assert enrichment_default in captured_tasks, (
+        "default enrichment task must reach the pipeline"
+    )
