@@ -1,0 +1,7 @@
+name: cognee-status
+version: 0.1.0
+description: >
+  Cognee memory provider status surfaces. Desktop statusbar chip
+  (connected/degraded/disconnected) backed by a small API route that reads
+  the Cognee memory plugin's non-secret cognee-state.json from the active
+  Hermes home. No tools, no hooks — display only.

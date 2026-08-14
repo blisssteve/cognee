@@ -1,0 +1,9 @@
+{
+  "name": "cognee-status",
+  "label": "Cognee Status",
+  "description": "Cognee memory provider status — desktop statusbar chip (● connected / ◐ degraded / ✕ disconnected / ○ unknown)",
+  "icon": "Brain",
+  "version": "0.1.0",
+  "tab": { "hidden": true },
+  "api": "plugin_api.py"
+}
