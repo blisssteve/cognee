@@ -148,6 +148,13 @@ def _summary_items(result):
 
 
 class TestImportMemorySourceModes:
+    def test_ingest_data_accepts_streaming_completion_marker(self):
+        from inspect import signature
+
+        from cognee.tasks.ingestion.ingest_data import ingest_data
+
+        assert "completed_pipeline_name" in signature(ingest_data).parameters
+
     def test_re_derive_fires_only_nested_remember(self, monkeypatch):
         sinks = install_sinks(monkeypatch)
         source = FakeSource(_sample_records(), mode="re-derive")

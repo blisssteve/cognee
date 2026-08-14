@@ -64,7 +64,7 @@ async def add_data_points(
         raise InvalidDataPointsInAddDataPointsError("data_points must be a list.")
     if not all(isinstance(dp, DataPoint) for dp in data_points):
         raise InvalidDataPointsInAddDataPointsError("data_points: each item must be a DataPoint.")
-    if not data_points:
+    if not data_points and not custom_edges:
         return data_points
     if graph_only and embed_triplets:
         raise InvalidDataPointsInAddDataPointsError(

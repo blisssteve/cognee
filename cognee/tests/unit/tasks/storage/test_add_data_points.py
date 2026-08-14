@@ -169,6 +169,34 @@ async def test_add_data_points_with_empty_list(
 @patch.object(adp_module, "get_unified_engine")
 @patch.object(adp_module, "deduplicate_nodes_and_edges")
 @patch.object(adp_module, "get_graph_from_model")
+async def test_add_data_points_writes_custom_edges_without_nodes(
+    mock_get_graph, mock_dedup, mock_get_unified, mock_index_nodes, mock_index_edges
+):
+    source_id = str(uuid4())
+    target_id = str(uuid4())
+    custom_edges = [(source_id, target_id, "related_to", {})]
+    mock_dedup.side_effect = lambda nodes, edges: (nodes, edges)
+    unified, graph_engine, vector_engine = _make_unified_mock()
+    mock_get_unified.return_value = unified
+
+    result = await add_data_points([], custom_edges=custom_edges)
+
+    assert result == []
+    mock_get_graph.assert_not_called()
+    graph_engine.add_nodes.assert_awaited_once_with([])
+    mock_index_nodes.assert_awaited_once_with([], vector_engine=vector_engine)
+    assert graph_engine.add_edges.await_count == 2
+    expected = ensure_default_edge_properties(custom_edges, nodes=[])
+    assert graph_engine.add_edges.await_args_list[1].args[0] == expected
+    mock_index_edges.assert_awaited_once_with(expected, vector_engine=vector_engine)
+
+
+@pytest.mark.asyncio
+@patch.object(adp_module, "index_graph_edges")
+@patch.object(adp_module, "index_data_points")
+@patch.object(adp_module, "get_unified_engine")
+@patch.object(adp_module, "deduplicate_nodes_and_edges")
+@patch.object(adp_module, "get_graph_from_model")
 async def test_add_data_points_with_single_datapoint(
     mock_get_graph, mock_dedup, mock_get_unified, mock_index_nodes, mock_index_edges
 ):
