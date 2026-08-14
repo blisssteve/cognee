@@ -134,9 +134,20 @@ from cognee.infrastructure.engine import DataPoint
 from cognee.modules.migrations.migration import MigrationContext
 from cognee.modules.migrations.versions._vector_rekey import (
     RekeyedPoint as _RekeyedPoint,
+)
+from cognee.modules.migrations.versions._vector_rekey import (
+    index_data_points_batched as _index_data_points_batched,
+)
+from cognee.modules.migrations.versions._vector_rekey import (
     lancedb_where as _lancedb_where,
+)
+from cognee.modules.migrations.versions._vector_rekey import (
     rekey_lancedb as _rekey_lancedb,
+)
+from cognee.modules.migrations.versions._vector_rekey import (
     rekey_native as _rekey_native,
+)
+from cognee.modules.migrations.versions._vector_rekey import (
     rekey_pgvector as _rekey_pgvector,
 )
 
@@ -386,7 +397,7 @@ async def _migrate_vector(vector_engine, id_map: dict, properties_by_id: dict) -
                 migrated_old_ids.append(old_id)
 
             if new_points:
-                await vector_engine.index_data_points(node_type, index_field, new_points)
+                await _index_data_points_batched(vector_engine, node_type, index_field, new_points)
                 await vector_engine.delete_data_points(collection, migrated_old_ids)
 
     return failed
@@ -459,7 +470,8 @@ async def _migrate_triplet_vector(vector_engine, triplet_map: dict) -> None:
         migrated_old_ids.append(old_id)
 
     if new_points:
-        await vector_engine.index_data_points("Triplet", "text", new_points)  # -> Triplet_text
+        # -> Triplet_text
+        await _index_data_points_batched(vector_engine, "Triplet", "text", new_points)
         await vector_engine.delete_data_points("Triplet_text", migrated_old_ids)
 
 
@@ -776,49 +788,43 @@ async def _restore_edge_provenance(graph_engine, edge: EdgeIdentity, snapshot) -
     )
 
 
-async def _restore_collapsed_edge_provenance(
-    graph_engine,
-    new_edge: EdgeIdentity,
-    old_edges: list[EdgeIdentity],
-    edge_snapshots: dict,
-) -> None:
-    """Union provenance when multiple source edges collapse onto one MERGE key."""
-    source_ref_keys = []
-    source_run_refs = []
-    for old_edge in old_edges:
-        snapshot = edge_snapshots.get(old_edge)
-        if snapshot is None:
-            continue
-        source_ref_keys.extend(snapshot.source_ref_keys)
-        source_run_refs.extend(snapshot.source_run_refs)
+async def _restore_provenance_bulk(attach, items_with_snapshots) -> None:
+    """Batched provenance restore: one attach call per (provenance profile,
+    source key) instead of one per artifact.
 
-    if not source_ref_keys:
-        return
-    await _attach_preserved_provenance(
-        lambda refs, run_id: graph_engine.attach_edge_source_refs([new_edge], refs, run_id),
-        list(dict.fromkeys(source_ref_keys)),
-        list(dict.fromkeys(source_run_refs)),
-    )
+    A dataset's subgraph overwhelmingly carries one provenance profile (same
+    source_ref_keys and run refs on every artifact), so restoring a re-keyed
+    100k-edge subgraph collapses from 100k sequential read+write+checkpoint
+    round-trips — hours through the subprocess engine — to a handful of
+    batched calls. ``attach`` is ``attach_node_source_refs`` /
+    ``attach_edge_source_refs``; both take the artifact list first and apply
+    the transition per artifact, so the batched call is state-identical to
+    the per-artifact loop it replaces.
+    """
+    groups: dict = {}
+    for artifact, snapshot in items_with_snapshots:
+        if snapshot is None or not snapshot.source_ref_keys:
+            continue
+        profile = (tuple(snapshot.source_ref_keys), tuple(snapshot.source_run_refs))
+        groups.setdefault(profile, []).append(artifact)
+
+    for (source_ref_keys, source_run_refs), artifacts in groups.items():
+        run_refs_by_key: dict[str, str] = {}
+        for run_ref in source_run_refs:
+            source_ref_key = get_source_ref_key_from_source_run_ref(run_ref)
+            run_refs_by_key[source_ref_key] = str(get_pipeline_run_id_from_source_run_ref(run_ref))
+        for source_ref_key in source_ref_keys:
+            await attach(artifacts, [source_ref_key], run_refs_by_key.get(source_ref_key))
 
 
 async def _migrate_graph(graph_engine, id_map: dict, properties_by_id: dict, edges: list) -> int:
     """Remap old-scheme node ids (and their edges) in the graph database."""
-    node_snapshots, edge_snapshots = await _snapshot_graph_provenance(
-        graph_engine, list(id_map.keys()), edges
-    )
-    # 1) Create the remapped nodes (new IDs, all original properties preserved).
-    new_nodes = [
-        _make_node({**properties_by_id[old_id], "id": new_id}) for old_id, new_id in id_map.items()
-    ]
-    for node_chunk in _chunks(new_nodes, _GRAPH_NODE_CHUNK_SIZE):
-        await graph_engine.add_nodes(node_chunk)
-    for old_id, new_id in id_map.items():
-        await _restore_node_provenance(graph_engine, new_id, node_snapshots.get(old_id))
-
-    # 2) Re-create every edge touching a remapped node onto the new endpoints.
-    #    Edges between two unchanged nodes are kept aside as survivors, and the
-    #    unchanged endpoint of a remapped edge is recorded as an "affected
-    #    neighbor" (its OTHER edges sit next to the detach-delete in step 3).
+    # Partition edges BEFORE snapshotting so the provenance snapshot covers
+    # only edges whose snapshot is ever consumed: remapped edges (looked up by
+    # their old identity) and survivors incident to an affected neighbor
+    # (re-asserted in step 4). Snapshotting every edge in the graph made the
+    # fork re-key quadratic on large graphs — a 295k-edge dataset never fit
+    # the subprocess deadline even though only its document subgraph moves.
     remapped_edges = []
     old_edges_by_new_identity: dict[EdgeIdentity, list[EdgeIdentity]] = {}
     survivor_edges = []
@@ -851,18 +857,48 @@ async def _migrate_graph(graph_engine, id_map: dict, properties_by_id: dict, edg
                 affected_neighbors.add(target_id)
         else:
             survivor_edges.append((source_id, target_id, relationship_name, edge_properties or {}))
+
+    snapshot_relevant = set(id_map.keys()) | affected_neighbors
+    snapshot_edges = [
+        edge for edge in edges if edge[0] in snapshot_relevant or edge[1] in snapshot_relevant
+    ]
+    node_snapshots, edge_snapshots = await _snapshot_graph_provenance(
+        graph_engine, list(id_map.keys()), snapshot_edges
+    )
+
+    # 1) Create the remapped nodes (new IDs, all original properties preserved).
+    #    Chunked add_nodes: one unbounded UNWIND/MERGE batch can trip Ladybug's
+    #    csr_node_group.cpp assertion on large graphs.
+    new_nodes = [
+        _make_node({**properties_by_id[old_id], "id": new_id}) for old_id, new_id in id_map.items()
+    ]
+    for node_chunk in _chunks(new_nodes, _GRAPH_NODE_CHUNK_SIZE):
+        await graph_engine.add_nodes(node_chunk)
+    await _restore_provenance_bulk(
+        graph_engine.attach_node_source_refs,
+        [(new_id, node_snapshots.get(old_id)) for old_id, new_id in id_map.items()],
+    )
+
+    # 2) Re-create every edge touching a remapped node onto the new endpoints.
+    #    Edges between two unchanged nodes are kept aside as survivors, and the
+    #    unchanged endpoint of a remapped edge is recorded as an "affected
+    # neighbor" (its OTHER edges sit next to the detach-delete in step 3).
     remapped_edges = _dedupe_edges_for_upsert(remapped_edges)
     if remapped_edges:
+        # Chunked + deduped add_edges: duplicates in one UNWIND/MERGE batch can
+        # trip Ladybug's csr_node_group.cpp assertion.
         for edge_chunk in _chunks(remapped_edges, _GRAPH_EDGE_CHUNK_SIZE):
             await graph_engine.add_edges(edge_chunk)
+        remapped_restores = []
         for source_id, target_id, relationship_name, _properties in remapped_edges:
             new_edge = _edge_identity(source_id, target_id, relationship_name)
-            await _restore_collapsed_edge_provenance(
-                graph_engine,
-                new_edge,
-                old_edges_by_new_identity.get(new_edge, []),
-                edge_snapshots,
-            )
+            # Union provenance when multiple old edges collapse onto one MERGE
+            # key: every collapsed old edge contributes its snapshot. Grouping
+            # by profile in _restore_provenance_bulk deduplicates whole
+            # (artifact, key) pairs; the union of source keys is preserved.
+            for old_edge in old_edges_by_new_identity.get(new_edge, []):
+                remapped_restores.append((new_edge, edge_snapshots.get(old_edge)))
+        await _restore_provenance_bulk(graph_engine.attach_edge_source_refs, remapped_restores)
 
     # 3) Delete the old nodes. A detach-delete also drops their stale edges,
     #    which we already re-created against the new node IDs above.
@@ -884,9 +920,11 @@ async def _migrate_graph(graph_engine, id_map: dict, properties_by_id: dict, edg
     if at_risk:
         for edge_chunk in _chunks(at_risk, _GRAPH_EDGE_CHUNK_SIZE):
             await graph_engine.add_edges(edge_chunk)
+        at_risk_restores = []
         for source_id, target_id, relationship_name, _properties in at_risk:
             edge = _edge_identity(source_id, target_id, relationship_name)
-            await _restore_edge_provenance(graph_engine, edge, edge_snapshots.get(edge))
+            at_risk_restores.append((edge, edge_snapshots.get(edge)))
+        await _restore_provenance_bulk(graph_engine.attach_edge_source_refs, at_risk_restores)
 
     return len(remapped_edges)
 

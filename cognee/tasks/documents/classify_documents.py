@@ -1,21 +1,26 @@
-from cognee.modules.data.models import Data
 import json
-from cognee.modules.pipelines.tasks.task import task_summary
+
+from cognee.modules.data.models import Data
 from cognee.modules.data.processing.document_types import (
-    Document,
-    PdfDocument,
     AudioDocument,
-    ImageDocument,
-    TextDocument,
-    UnstructuredDocument,
+    CodeFileDocument,
+    CodeRepoDocument,
     CsvDocument,
     DltSourceDocument,
     DoclingDocument,
+    Document,
+    ImageDocument,
+    PdfDocument,
+    TextDocument,
+    UnstructuredDocument,
 )
 from cognee.modules.engine.models.node_set import NodeSet
 from cognee.modules.engine.utils.generate_node_id import generate_node_id
+from cognee.modules.pipelines.tasks.task import task_summary
+from cognee.tasks.code_graph.code_files import is_code_sourced
+from cognee.tasks.code_graph.code_repo import is_code_repo_sourced
 from cognee.tasks.documents.exceptions import WrongDataDocumentInputError
-from cognee.tasks.ingestion.dlt_utils import is_dlt_sourced, is_dlt_source_manifest
+from cognee.tasks.ingestion.dlt_utils import is_dlt_source_manifest, is_dlt_sourced
 
 EXTENSION_TO_DOCUMENT_CLASS = {
     "pdf": PdfDocument,  # Text documents
@@ -123,6 +128,10 @@ def document_class_for(data_item) -> type[Document]:
             "record (system_metadata.source == 'dlt'), which is no longer supported. "
             "Delete it or re-add the DLT source to ingest it as a manifest."
         )
+    if is_code_sourced(data_item):
+        return CodeFileDocument
+    if is_code_repo_sourced(data_item):
+        return CodeRepoDocument
     extension = (data_item.extension or "").lower()
     return EXTENSION_TO_DOCUMENT_CLASS.get(extension, TextDocument)
 
