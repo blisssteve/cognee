@@ -34,6 +34,7 @@ async def consolidate_entities_pipeline(
     top_k: int = 10,
     allow_cross_type: bool = False,
     exact_only: bool = False,
+    reuse_cached_embeddings: bool = False,
     user: Optional[User] = None,
     dataset: str = DEFAULT_DATASET_NAME,
     run_in_background: bool = False,
@@ -98,6 +99,7 @@ async def consolidate_entities_pipeline(
         "top_k": top_k,
         "allow_cross_type": allow_cross_type,
         "exact_only": exact_only,
+        "reuse_cached_embeddings": reuse_cached_embeddings,
     }
 
     async with set_database_global_context_variables(target.id, target.owner_id):

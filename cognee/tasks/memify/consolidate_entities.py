@@ -54,6 +54,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # When False (default, conservative), only entities sharing the same
     # EntityType are merged together.
     "allow_cross_type": False,
+    # When True, reuse the name embeddings already persisted in the
+    # Entity_name vector collection (written at cognify time) instead of
+    # re-embedding every entity name at detection time. Ids missing from the
+    # collection (new entities, cache purged) are still embedded fresh, so a
+    # stale cache degrades gracefully rather than clustering wrong.
+    "reuse_cached_embeddings": False,
     # When True, skip the embedding phase entirely and cluster only by exact
     # normalized-name equality (requires ``name_match=True``). On large graphs
     # embedding every entity name dominates memory/cost, and a cosine score of
@@ -285,6 +291,24 @@ async def detect_entity_duplicates(
             len(members),
         )
         vectors = None
+    elif cfg.get("reuse_cached_embeddings"):
+        # Reuse the Entity_name embeddings persisted at cognify time. Ids
+        # missing from the collection are embedded fresh, so a stale or purged
+        # cache degrades gracefully instead of clustering on missing vectors.
+        cached = await vector_engine.retrieve_vectors(
+            ENTITY_VECTOR_COLLECTION, [member["id"] for member in members]
+        )
+        gap = [m for m in members if str(m["id"]) not in cached]
+        if gap:
+            fresh = await vector_engine.embed_data([m["name"] for m in gap])
+            for member, vector in zip(gap, fresh):
+                cached[str(member["id"])] = vector
+        vectors = [cached[str(member["id"])] for member in members]
+        logger.info(
+            "consolidate_entities: reuse_cached_embeddings — %d cached, %d embedded fresh.",
+            len(cached) - len(gap),
+            len(gap),
+        )
     else:
         vectors = await vector_engine.embed_data([member["name"] for member in members])
     clusters = _cluster_entities(members, vectors, cfg)

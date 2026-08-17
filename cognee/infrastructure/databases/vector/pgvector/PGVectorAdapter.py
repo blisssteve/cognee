@@ -532,6 +532,41 @@ class PGVectorAdapter(SQLAlchemyAdapter, VectorDBInterface):
                 for result in unique_results
             ]
 
+    async def retrieve_vectors(
+        self, collection_name: str, data_point_ids: List[str]
+    ) -> Dict[str, List[float]]:
+        """Return ``{id: raw embedding vector}`` for ids present in `collection_name`.
+
+        Additive bulk loader for cache-reuse consumers (e.g. entity dedup
+        detection reusing the Entity_name embeddings persisted at cognify
+        time). Batched by QUERY_BATCH_SIZE like retrieve(); ids absent from
+        the collection are simply omitted so callers can embed just the gap.
+        """
+        try:
+            table = await self.get_table(collection_name)
+        except CollectionNotFoundError:
+            return {}
+
+        vectors: Dict[str, List[float]] = {}
+        async with self.get_async_session() as session:
+            for start_index in range(0, len(data_point_ids), QUERY_BATCH_SIZE):
+                id_batch = data_point_ids[start_index : start_index + QUERY_BATCH_SIZE]
+                rows = await session.execute(
+                    select(table.c.id, table.c.vector).where(table.c.id.in_(id_batch))
+                )
+                for row in rows.all():
+                    raw = row.vector
+                    if raw is None:
+                        continue
+                    vector = (
+                        [float(x) for x in raw]
+                        if not hasattr(raw, "tolist")
+                        else [float(x) for x in raw.tolist()]
+                    )
+                    if vector:
+                        vectors[str(row.id)] = vector
+        return vectors
+
     async def search(
         self,
         collection_name: str,
