@@ -33,6 +33,7 @@ async def consolidate_entities_pipeline(
     name_match: bool = True,
     top_k: int = 10,
     allow_cross_type: bool = False,
+    exact_only: bool = False,
     user: Optional[User] = None,
     dataset: str = DEFAULT_DATASET_NAME,
     run_in_background: bool = False,
@@ -48,6 +49,10 @@ async def consolidate_entities_pipeline(
         top_k: Max neighbors considered per entity during similarity clustering.
         allow_cross_type: When True, allow merging entities of different
             EntityTypes (off by default for safety).
+        exact_only: When True, skip the embedding phase and cluster by exact
+            normalized-name equality alone. Equivalent to a threshold-1.0 run
+            (cosine 1.0 implies identical normalized names) at a fraction of
+            the cost; requires ``name_match=True``.
         user: Acting user; the default user is used when omitted.
         dataset: Dataset name (or id) whose graph to consolidate.
         run_in_background: Forwarded to ``memify``.
@@ -92,6 +97,7 @@ async def consolidate_entities_pipeline(
         "name_match": name_match,
         "top_k": top_k,
         "allow_cross_type": allow_cross_type,
+        "exact_only": exact_only,
     }
 
     async with set_database_global_context_variables(target.id, target.owner_id):

@@ -54,6 +54,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # When False (default, conservative), only entities sharing the same
     # EntityType are merged together.
     "allow_cross_type": False,
+    # When True, skip the embedding phase entirely and cluster only by exact
+    # normalized-name equality (requires ``name_match=True``). On large graphs
+    # embedding every entity name dominates memory/cost, and a cosine score of
+    # exactly 1.0 can only unite names whose normalized forms are identical —
+    # which the name-equality pass already unites — so the resulting clusters
+    # are identical to a threshold-1.0 run at a fraction of the cost.
+    "exact_only": False,
 }
 
 
@@ -132,14 +139,16 @@ def _iter_topk_similar_pairs(
 
 
 def _cluster_entities(
-    members: List[Dict[str, Any]], vectors: List[List[float]], cfg: Dict[str, Any]
+    members: List[Dict[str, Any]], vectors: Optional[List[List[float]]], cfg: Dict[str, Any]
 ) -> List[List[Dict[str, Any]]]:
     """Group entities into duplicate clusters via union-find.
 
     Two entities are united when their name embeddings are at least
     ``similarity_threshold`` cosine-similar, or (when ``name_match`` is on) when
     their normalized names are identical. Unless ``allow_cross_type`` is set,
-    entities are only united when they share the same EntityType.
+    entities are only united when they share the same EntityType. When
+    ``vectors`` is ``None`` (``exact_only`` mode) the cosine pass is skipped and
+    clustering is by normalized-name equality alone.
     """
     count = len(members)
     if count < 2:
@@ -150,7 +159,7 @@ def _cluster_entities(
     name_match = cfg["name_match"]
     allow_cross_type = cfg["allow_cross_type"]
 
-    normalized_vectors = _normalize_rows(vectors)
+    normalized_vectors = _normalize_rows(vectors) if vectors is not None else None
     normalized_names = [_normalize_name(member["name"]) for member in members]
 
     parent = list(range(count))
@@ -172,10 +181,12 @@ def _cluster_entities(
     # Pass 1 — cosine similarity. Similarities are scanned in row-blocks (the
     # full N x N matrix is never held) and only each node's top_k nearest
     # neighbors are considered; union those at or above the threshold that also
-    # share an EntityType (unless allow_cross_type).
-    for index, other in _iter_topk_similar_pairs(normalized_vectors, threshold, top_k):
-        if same_type(index, other):
-            union(index, other)
+    # share an EntityType (unless allow_cross_type). Skipped entirely in
+    # exact_only mode (vectors is None).
+    if normalized_vectors is not None:
+        for index, other in _iter_topk_similar_pairs(normalized_vectors, threshold, top_k):
+            if same_type(index, other):
+                union(index, other)
 
     # Pass 2 — exact normalized-name match (not bounded by top_k).
     if name_match:
@@ -263,7 +274,19 @@ async def detect_entity_duplicates(
         logger.info("consolidate_entities: fewer than 2 candidate entities; nothing to detect.")
         return {"clusters": [], "edges": edges}
 
-    vectors = await vector_engine.embed_data([member["name"] for member in members])
+    exact_only = bool(cfg.get("exact_only")) and cfg["name_match"]
+    if exact_only:
+        # Skip the embedding phase: clusters come from normalized-name equality
+        # alone, which produces the same clusters as a threshold-1.0 run (a
+        # cosine of exactly 1.0 can only pair names whose normalized forms are
+        # already identical) without materializing one embedding per entity.
+        logger.info(
+            "consolidate_entities: exact_only=True — skipping %d name embeddings.",
+            len(members),
+        )
+        vectors = None
+    else:
+        vectors = await vector_engine.embed_data([member["name"] for member in members])
     clusters = _cluster_entities(members, vectors, cfg)
 
     logger.info(

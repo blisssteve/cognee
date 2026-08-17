@@ -142,6 +142,58 @@ async def test_detect_name_match_groups_punctuation_variants():
 
 
 @pytest.mark.asyncio
+async def test_detect_exact_only_skips_embeddings_and_clusters_by_name():
+    """exact_only must produce the same name-equality clusters without any
+    embedding call — the fix for the 79,924-name OOM on the canonical graph."""
+    id_usa = str(Entity.id_for("USA"))
+    id_usa_dotted = str(Entity.id_for("U.S.A."))
+    nodes = [
+        (id_usa, {"name": "USA", "type": "Entity"}),
+        (id_usa_dotted, {"name": "U.S.A.", "type": "Entity"}),
+        (ID_BANANA, {"name": "Banana", "type": "Entity"}),
+    ]
+
+    graph = _graph_mock()
+    graph.get_graph_data = AsyncMock(return_value=(nodes, []))
+    vector = _vector_mock()
+    vector.embed_data = AsyncMock()  # must never be awaited in exact_only mode
+
+    with patch(GRAPH, new=AsyncMock(return_value=graph)), patch(VECTOR, return_value=vector):
+        result = await detect_entity_duplicates(
+            None, config={"similarity_threshold": 1.0, "exact_only": True}
+        )
+
+    vector.embed_data.assert_not_awaited()
+    assert len(result["clusters"]) == 1
+    assert {m["name"] for m in result["clusters"][0]} == {"USA", "U.S.A."}
+
+
+@pytest.mark.asyncio
+async def test_detect_exact_only_without_name_match_still_embeds():
+    """exact_only depends on name_match; with name_match disabled it safely
+    falls back to the embedding path instead of producing empty clusters."""
+    id_usa = str(Entity.id_for("USA"))
+    id_usa_dotted = str(Entity.id_for("U.S.A."))
+    nodes = [
+        (id_usa, {"name": "USA", "type": "Entity"}),
+        (id_usa_dotted, {"name": "U.S.A.", "type": "Entity"}),
+    ]
+    graph = _graph_mock()
+    graph.get_graph_data = AsyncMock(return_value=(nodes, []))
+    vector = _vector_mock()
+    vector.embed_data = AsyncMock(return_value=[[1.0, 0.0], [0.0, 1.0]])  # cosine 0
+
+    with patch(GRAPH, new=AsyncMock(return_value=graph)), patch(VECTOR, return_value=vector):
+        result = await detect_entity_duplicates(
+            None,
+            config={"similarity_threshold": 0.85, "exact_only": True, "name_match": False},
+        )
+
+    vector.embed_data.assert_awaited_once()
+    assert result["clusters"] == []  # dissimilar vectors, name matching off
+
+
+@pytest.mark.asyncio
 async def test_detect_allow_cross_type_controls_cross_type_merge():
     # Two cosine-similar names that belong to DIFFERENT EntityTypes.
     nodes = [
@@ -479,3 +531,27 @@ async def test_pipeline_wires_memify_tasks_and_config():
     assert detect_config["protect_node_types"] == ["City"]
     # detect and merge receive the same config object.
     assert merge_config == detect_config
+
+
+@pytest.mark.asyncio
+async def test_pipeline_wires_exact_only_through_to_tasks():
+    user = MagicMock()
+    user.id = "u1"
+    dataset = SimpleNamespace(id="ds-1", owner_id="owner-1", name="main_dataset")
+
+    module = "cognee.memify_pipelines.consolidate_entities"
+    with (
+        patch(f"{module}.get_default_user", new=AsyncMock(return_value=user)),
+        patch(
+            f"{module}.get_authorized_existing_datasets",
+            new=AsyncMock(return_value=[dataset]),
+        ),
+        patch(f"{module}.set_database_global_context_variables", new=_make_async_ctx_mock()),
+        patch(f"{module}.memify", new=AsyncMock(return_value={"status": "ok"})) as memify_mock,
+    ):
+        await consolidate_entities_pipeline(exact_only=True)
+
+    kwargs = memify_mock.call_args.kwargs
+    detect_config = kwargs["extraction_tasks"][0].default_params["kwargs"]["config"]
+    assert detect_config["exact_only"] is True
+    assert kwargs["enrichment_tasks"][0].default_params["kwargs"]["config"] == detect_config
