@@ -78,7 +78,7 @@ services:
       resources:
         limits:
           cpus: "4.0"
-          memory: 8GB
+          memory: 16GB
 
   # Cognee MCP Server - Model Context Protocol server for IDE integration
   cognee-mcp:
