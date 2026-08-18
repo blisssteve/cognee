@@ -137,6 +137,10 @@ Immediate implementation defect: after a page returns fewer than `edge_batch_siz
 1. Make Falkor full-graph projection explicit/offline-only. Online retrieval should fail closed or require an operator flag rather than silently calling `get_graph_data()`.
 2. Fix confirmed callers to pass exact IDs/neighborhoods or selective NodeSets/filters. Start with access tracking and any `get_memory_fragment()` call lacking `relevant_ids_to_filter`, `node_name`, `memory_fragment_filter`, or `neighborhood_depth`.
 3. Add structured timing/row-count logs around node and edge adapter phases so future incidents identify the exact phase without reproducing a full query.
+4. For vector-selected IDs, resolve a bounded seed set first and traverse outgoing and incoming directions separately. Enforce seed-count, degree/edge, depth, response-size, and deadline budgets; a high-degree seed can still be expensive.
+5. Treat an empty bounded result as valid. Never fall back from an empty ID/neighborhood result to unbounded `get_graph_data()`.
+
+`LIMIT`, `SKIP`, relationship-ID predicates, and keyset cursors placed above the wildcard `Conditional Traverse` limit returned rows but do not avoid the underlying relationship-resolution work. They are not sufficient online safety boundaries by themselves.
 
 ### P1 — improve read-only full-graph extraction
 
@@ -150,6 +154,9 @@ Immediate implementation defect: after a page returns fewer than `edge_batch_siz
    - preserve deterministic completeness checks: node count, edge count, endpoint validity, and per-type totals.
 3. Do not use `OFFSET`; keep keyset cursors.
 4. Do not treat endpoint-only global adjacency output as a complete edge export: 2.75% of edges are parallel edges and endpoint pairs alone lose type/property/multiplicity.
+5. Run durable exports against a quiescent graph or define explicit overlap/deduplication semantics. Falkor internal IDs may be reused after deletes, and a multi-query export is not a transactional snapshot.
+
+The exact-type benchmark was sampled and capped; it proves the query-shape differential, not the total runtime of every one of the 12,928 types. A production extractor needs bounded concurrency, per-type cursors, retry semantics, and count reconciliation.
 
 ### P2 — bound the physical relationship schema
 
@@ -158,6 +165,8 @@ Evaluate on a canary/rebuild, not the live graph:
 - Store open-ended semantic labels in `r.relationship_name`, not as one physical Falkor type per phrase.
 - Use either one generic physical type (for example `EDGE`) or a small curated set of structural types plus a generic semantic type.
 - Audit all code that relies on `TYPE(r)`, type-specific Cypher patterns, deduplication keys, ontology traversal, visualization, COGX import/export, and migration/replay logic before choosing the model.
+- Revisit edge identity and uniqueness. Once many semantic names share one physical type, source/type/target is no longer sufficient; include `relationship_name` or a stable relationship identity in merge, delete, update, and deduplication operations.
+- Benchmark/index `relationship_name` according to Falkor capabilities and representative semantic traversal workloads; moving semantics from `TYPE(r)` to a property can regress targeted reads without a supporting query strategy.
 - Rebuild/cut over rather than attempting an in-place rewrite without a validated rollback.
 
 This aligns the graph with Falkor's matrix model: a bounded number of useful relationship matrices rather than thousands of sparse matrices.
