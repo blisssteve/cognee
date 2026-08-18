@@ -1,0 +1,77 @@
+{
+  "type_count": 12928,
+  "results": [
+    {
+      "name": "union_1",
+      "ok": true,
+      "rows": 5000,
+      "elapsed_ms": 227.805,
+      "internal_ms": 11.557384,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (a)-[r:contains]->(b)\n                All Node Scan | (a)"
+    },
+    {
+      "name": "union_5",
+      "ok": true,
+      "rows": 5000,
+      "elapsed_ms": 216.103,
+      "internal_ms": 19.545288,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (a)-[r:contains\n                All Node Scan | (a)"
+    },
+    {
+      "name": "union_10",
+      "ok": true,
+      "rows": 5000,
+      "elapsed_ms": 231.523,
+      "internal_ms": 29.72706,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (a)-[r:contains\n                All Node Scan | (a)"
+    },
+    {
+      "name": "union_20",
+      "ok": true,
+      "rows": 5000,
+      "elapsed_ms": 261.33,
+      "internal_ms": 48.032426,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (a)-[r:contains\n                All Node Scan | (a)"
+    },
+    {
+      "name": "union_50",
+      "ok": true,
+      "rows": 5000,
+      "elapsed_ms": 291.477,
+      "internal_ms": 88.610369,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (a)-[r:contains\n                All Node Scan | (a)"
+    },
+    {
+      "name": "union_100",
+      "ok": true,
+      "rows": 5000,
+      "elapsed_ms": 382.177,
+      "internal_ms": 156.169293,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (a)-[r:contains\n                All Node Scan | (a)"
+    },
+    {
+      "name": "union_250",
+      "ok": true,
+      "rows": 5000,
+      "elapsed_ms": 571.5,
+      "internal_ms": 343.688406,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (a)-[r:contains\n                All Node Scan | (a)"
+    },
+    {
+      "name": "sparse_union_20",
+      "ok": true,
+      "rows": 93,
+      "elapsed_ms": 1611.079,
+      "internal_ms": 1604.871543,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (a)-[r:contains_unicode_responsavel\n                All Node Scan | (a)"
+    },
+    {
+      "name": "sparse_union_100",
+      "ok": true,
+      "rows": 550,
+      "elapsed_ms": 7869.324,
+      "internal_ms": 7845.603169,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (a)-[r:contains_unicode_responsavel\n                All Node Scan | (a)"
+    }
+  ]
+}

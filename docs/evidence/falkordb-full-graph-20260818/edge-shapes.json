@@ -1,0 +1,564 @@
+{
+  "plans": {
+    "existing": "Results\n    Project\n        Conditional Traverse | (n)-[r]->(m)\n            All Node Scan | (n)",
+    "anonymous": "Results\n    Project\n        Conditional Traverse | (@anon_0)-[r]->(@anon_1)\n            All Node Scan | (@anon_0)",
+    "edge_id_filter": "Results\n    Project\n        Filter\n            Conditional Traverse | (n)-[r]->(m)\n                All Node Scan | (n)",
+    "keyset_window": "Results\n    Limit\n        Sort\n            Project\n                Filter\n                    Conditional Traverse | (n)-[r]->(m)\n                        NodeByIdSeek | (n)"
+  },
+  "results": [
+    {
+      "name": "anonymous_r_1000",
+      "ok": true,
+      "rows": 1000,
+      "elapsed_ms": 3447.79,
+      "internal_ms": 3338.121925,
+      "stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 3338.121925 milliseconds"
+      ]
+    },
+    {
+      "name": "anonymous_type_props_1000",
+      "ok": true,
+      "rows": 1000,
+      "elapsed_ms": 3257.146,
+      "internal_ms": 3219.545362,
+      "stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 3219.545362 milliseconds"
+      ]
+    },
+    {
+      "name": "relationship_types",
+      "ok": true,
+      "rows": 12928,
+      "elapsed_ms": 45.551,
+      "internal_ms": 1.240737,
+      "stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 1.240737 milliseconds"
+      ],
+      "preview": [
+        [
+          "contains_unicode_responsavel"
+        ],
+        [
+          "abnormal_allows"
+        ],
+        [
+          "abnormal_requires"
+        ],
+        [
+          "abnormal_resolves_to"
+        ],
+        [
+          "aborted"
+        ],
+        [
+          "about"
+        ],
+        [
+          "above_in_hierarchy"
+        ],
+        [
+          "absent_from"
+        ],
+        [
+          "accepts"
+        ],
+        [
+          "accepts_as_path_parameter"
+        ],
+        [
+          "accepts_as_request_body"
+        ],
+        [
+          "accepts_authentication_method"
+        ],
+        [
+          "accepts_body_schema"
+        ],
+        [
+          "accepts_configuration"
+        ],
+        [
+          "accepts_configuration_parameter"
+        ],
+        [
+          "accepts_contributions_via"
+        ],
+        [
+          "accepts_data_type"
+        ],
+        [
+          "accepts_default_parameters"
+        ],
+        [
+          "accepts_input"
+        ],
+        [
+          "accepts_ontology_file"
+        ],
+        [
+          "accepts_parameter"
+        ],
+        [
+          "accepts_parameters"
+        ],
+        [
+          "accepts_payload"
+        ],
+        [
+          "accepts_property"
+        ],
+        [
+          "accepts_request_body"
+        ],
+        [
+          "accepts_request_body_of_type"
+        ],
+        [
+          "accepts_support_from"
+        ],
+        [
+          "access_method"
+        ],
+        [
+          "accessed"
+        ],
+        [
+          "accessed_by"
+        ]
+      ]
+    },
+    {
+      "name": "edge_counts_by_type",
+      "ok": false,
+      "elapsed_ms": 15001.988,
+      "error": "ResponseError: Query timed out",
+      "preview": []
+    }
+  ],
+  "windows": [
+    {
+      "window": 0,
+      "low": -1,
+      "high": 1119,
+      "nodes": 1000,
+      "node_query": {
+        "name": "node_window_0",
+        "ok": true,
+        "rows": 1000,
+        "elapsed_ms": 28.837,
+        "internal_ms": 23.411576,
+        "stats": [
+          "Cached execution: 0",
+          "Query internal execution time: 23.411576 milliseconds"
+        ]
+      },
+      "edges": 3416,
+      "edge_pages": [
+        {
+          "name": "edge_window_0_page_0",
+          "ok": true,
+          "rows": 3416,
+          "elapsed_ms": 8921.425,
+          "internal_ms": 8751.314516,
+          "stats": [
+            "Cached execution: 0",
+            "Query internal execution time: 8751.314516 milliseconds"
+          ]
+        },
+        {
+          "name": "edge_window_0_page_1",
+          "ok": true,
+          "rows": 0,
+          "elapsed_ms": 7463.72,
+          "internal_ms": 7462.708453,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 7462.708453 milliseconds"
+          ]
+        }
+      ]
+    },
+    {
+      "window": 1,
+      "low": 1119,
+      "high": 2226,
+      "nodes": 1000,
+      "node_query": {
+        "name": "node_window_1",
+        "ok": true,
+        "rows": 1000,
+        "elapsed_ms": 22.413,
+        "internal_ms": 17.360455,
+        "stats": [
+          "Cached execution: 1",
+          "Query internal execution time: 17.360455 milliseconds"
+        ]
+      },
+      "edges": 3275,
+      "edge_pages": [
+        {
+          "name": "edge_window_1_page_0",
+          "ok": true,
+          "rows": 3275,
+          "elapsed_ms": 7595.768,
+          "internal_ms": 7422.466193,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 7422.466193 milliseconds"
+          ]
+        },
+        {
+          "name": "edge_window_1_page_1",
+          "ok": true,
+          "rows": 0,
+          "elapsed_ms": 7064.169,
+          "internal_ms": 7063.1902,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 7063.190200 milliseconds"
+          ]
+        }
+      ]
+    },
+    {
+      "window": 2,
+      "low": 2226,
+      "high": 3346,
+      "nodes": 1000,
+      "node_query": {
+        "name": "node_window_2",
+        "ok": true,
+        "rows": 1000,
+        "elapsed_ms": 22.987,
+        "internal_ms": 17.606391,
+        "stats": [
+          "Cached execution: 1",
+          "Query internal execution time: 17.606391 milliseconds"
+        ]
+      },
+      "edges": 3196,
+      "edge_pages": [
+        {
+          "name": "edge_window_2_page_0",
+          "ok": true,
+          "rows": 3196,
+          "elapsed_ms": 7451.291,
+          "internal_ms": 7292.913102,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 7292.913102 milliseconds"
+          ]
+        },
+        {
+          "name": "edge_window_2_page_1",
+          "ok": true,
+          "rows": 0,
+          "elapsed_ms": 7447.304,
+          "internal_ms": 7446.321228,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 7446.321228 milliseconds"
+          ]
+        }
+      ]
+    },
+    {
+      "window": 3,
+      "low": 3346,
+      "high": 4457,
+      "nodes": 1000,
+      "node_query": {
+        "name": "node_window_3",
+        "ok": true,
+        "rows": 1000,
+        "elapsed_ms": 21.148,
+        "internal_ms": 15.571571,
+        "stats": [
+          "Cached execution: 1",
+          "Query internal execution time: 15.571571 milliseconds"
+        ]
+      },
+      "edges": 2609,
+      "edge_pages": [
+        {
+          "name": "edge_window_3_page_0",
+          "ok": true,
+          "rows": 2609,
+          "elapsed_ms": 6003.18,
+          "internal_ms": 5859.30178,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 5859.301780 milliseconds"
+          ]
+        },
+        {
+          "name": "edge_window_3_page_1",
+          "ok": true,
+          "rows": 0,
+          "elapsed_ms": 6644.285,
+          "internal_ms": 6643.255033,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 6643.255033 milliseconds"
+          ]
+        }
+      ]
+    },
+    {
+      "window": 4,
+      "low": 4457,
+      "high": 5571,
+      "nodes": 1000,
+      "node_query": {
+        "name": "node_window_4",
+        "ok": true,
+        "rows": 1000,
+        "elapsed_ms": 22.714,
+        "internal_ms": 16.631063,
+        "stats": [
+          "Cached execution: 1",
+          "Query internal execution time: 16.631063 milliseconds"
+        ]
+      },
+      "edges": 3258,
+      "edge_pages": [
+        {
+          "name": "edge_window_4_page_0",
+          "ok": true,
+          "rows": 3258,
+          "elapsed_ms": 8908.48,
+          "internal_ms": 8711.888288,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 8711.888288 milliseconds"
+          ]
+        },
+        {
+          "name": "edge_window_4_page_1",
+          "ok": true,
+          "rows": 0,
+          "elapsed_ms": 8319.506,
+          "internal_ms": 8317.836236,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 8317.836236 milliseconds"
+          ]
+        }
+      ]
+    },
+    {
+      "window": 5,
+      "low": 5571,
+      "high": 6699,
+      "nodes": 1000,
+      "node_query": {
+        "name": "node_window_5",
+        "ok": true,
+        "rows": 1000,
+        "elapsed_ms": 19.386,
+        "internal_ms": 14.350418,
+        "stats": [
+          "Cached execution: 1",
+          "Query internal execution time: 14.350418 milliseconds"
+        ]
+      },
+      "edges": 4341,
+      "edge_pages": [
+        {
+          "name": "edge_window_5_page_0",
+          "ok": true,
+          "rows": 4341,
+          "elapsed_ms": 9564.466,
+          "internal_ms": 9371.835705,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 9371.835705 milliseconds"
+          ]
+        },
+        {
+          "name": "edge_window_5_page_1",
+          "ok": true,
+          "rows": 0,
+          "elapsed_ms": 10223.783,
+          "internal_ms": 10222.573166,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 10222.573166 milliseconds"
+          ]
+        }
+      ]
+    },
+    {
+      "window": 6,
+      "low": 6699,
+      "high": 7816,
+      "nodes": 1000,
+      "node_query": {
+        "name": "node_window_6",
+        "ok": true,
+        "rows": 1000,
+        "elapsed_ms": 22.227,
+        "internal_ms": 15.921596,
+        "stats": [
+          "Cached execution: 1",
+          "Query internal execution time: 15.921596 milliseconds"
+        ]
+      },
+      "edges": 3103,
+      "edge_pages": [
+        {
+          "name": "edge_window_6_page_0",
+          "ok": true,
+          "rows": 3103,
+          "elapsed_ms": 9306.831,
+          "internal_ms": 9172.442071,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 9172.442071 milliseconds"
+          ]
+        },
+        {
+          "name": "edge_window_6_page_1",
+          "ok": true,
+          "rows": 0,
+          "elapsed_ms": 9549.889,
+          "internal_ms": 9548.859184,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 9548.859184 milliseconds"
+          ]
+        }
+      ]
+    },
+    {
+      "window": 7,
+      "low": 7816,
+      "high": 8920,
+      "nodes": 1000,
+      "node_query": {
+        "name": "node_window_7",
+        "ok": true,
+        "rows": 1000,
+        "elapsed_ms": 25.797,
+        "internal_ms": 20.613102,
+        "stats": [
+          "Cached execution: 1",
+          "Query internal execution time: 20.613102 milliseconds"
+        ]
+      },
+      "edges": 3126,
+      "edge_pages": [
+        {
+          "name": "edge_window_7_page_0",
+          "ok": true,
+          "rows": 3126,
+          "elapsed_ms": 9268.457,
+          "internal_ms": 9114.287005,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 9114.287005 milliseconds"
+          ]
+        },
+        {
+          "name": "edge_window_7_page_1",
+          "ok": true,
+          "rows": 0,
+          "elapsed_ms": 8714.353,
+          "internal_ms": 8713.413316,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 8713.413316 milliseconds"
+          ]
+        }
+      ]
+    },
+    {
+      "window": 8,
+      "low": 8920,
+      "high": 10030,
+      "nodes": 1000,
+      "node_query": {
+        "name": "node_window_8",
+        "ok": true,
+        "rows": 1000,
+        "elapsed_ms": 20.286,
+        "internal_ms": 14.489998,
+        "stats": [
+          "Cached execution: 1",
+          "Query internal execution time: 14.489998 milliseconds"
+        ]
+      },
+      "edges": 3145,
+      "edge_pages": [
+        {
+          "name": "edge_window_8_page_0",
+          "ok": true,
+          "rows": 3145,
+          "elapsed_ms": 9014.2,
+          "internal_ms": 8854.494268,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 8854.494268 milliseconds"
+          ]
+        },
+        {
+          "name": "edge_window_8_page_1",
+          "ok": true,
+          "rows": 0,
+          "elapsed_ms": 8797.063,
+          "internal_ms": 8795.966915,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 8795.966915 milliseconds"
+          ]
+        }
+      ]
+    },
+    {
+      "window": 9,
+      "low": 10030,
+      "high": 11150,
+      "nodes": 1000,
+      "node_query": {
+        "name": "node_window_9",
+        "ok": true,
+        "rows": 1000,
+        "elapsed_ms": 20.827,
+        "internal_ms": 15.098842,
+        "stats": [
+          "Cached execution: 1",
+          "Query internal execution time: 15.098842 milliseconds"
+        ]
+      },
+      "edges": 3723,
+      "edge_pages": [
+        {
+          "name": "edge_window_9_page_0",
+          "ok": true,
+          "rows": 3723,
+          "elapsed_ms": 10630.887,
+          "internal_ms": 10460.655632,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 10460.655632 milliseconds"
+          ]
+        },
+        {
+          "name": "edge_window_9_page_1",
+          "ok": true,
+          "rows": 0,
+          "elapsed_ms": 10257.609,
+          "internal_ms": 10256.522275,
+          "stats": [
+            "Cached execution: 1",
+            "Query internal execution time: 10256.522275 milliseconds"
+          ]
+        }
+      ]
+    }
+  ]
+}

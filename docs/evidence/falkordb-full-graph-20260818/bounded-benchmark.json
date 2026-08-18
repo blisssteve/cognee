@@ -1,0 +1,826 @@
+{
+  "graph": "c56b7913-dc61-5364-8efb-5a0298e47582",
+  "timeout_ms": 15000,
+  "results": [
+    {
+      "name": "node_count",
+      "ok": true,
+      "rows": 1,
+      "elapsed_ms": 1.001,
+      "internal_ms": 0.283704,
+      "payload_bytes": 10,
+      "rss_before_kib": 37316,
+      "rss_after_kib": 37316,
+      "raw_stats": [
+        "Cached execution: 1",
+        "Query internal execution time: 0.283704 milliseconds"
+      ]
+    },
+    {
+      "name": "edge_count",
+      "ok": true,
+      "rows": 1,
+      "elapsed_ms": 1.629,
+      "internal_ms": 0.960856,
+      "payload_bytes": 10,
+      "rss_before_kib": 37316,
+      "rss_after_kib": 37316,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 0.960856 milliseconds"
+      ]
+    },
+    {
+      "name": "nodes_id_100",
+      "ok": true,
+      "rows": 100,
+      "elapsed_ms": 2.942,
+      "internal_ms": 1.339375,
+      "payload_bytes": 592,
+      "rss_before_kib": 37316,
+      "rss_after_kib": 37316,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 1.339375 milliseconds"
+      ]
+    },
+    {
+      "name": "nodes_props_100",
+      "ok": true,
+      "rows": 100,
+      "elapsed_ms": 17.566,
+      "internal_ms": 5.471484,
+      "payload_bytes": 275583,
+      "rss_before_kib": 37316,
+      "rss_after_kib": 38808,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 5.471484 milliseconds"
+      ]
+    },
+    {
+      "name": "edges_id_100",
+      "ok": true,
+      "rows": 100,
+      "elapsed_ms": 246.606,
+      "internal_ms": 244.793291,
+      "payload_bytes": 2452,
+      "rss_before_kib": 38808,
+      "rss_after_kib": 38808,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 244.793291 milliseconds"
+      ]
+    },
+    {
+      "name": "edges_props_100",
+      "ok": true,
+      "rows": 100,
+      "elapsed_ms": 282.778,
+      "internal_ms": 277.924255,
+      "payload_bytes": 52317,
+      "rss_before_kib": 38808,
+      "rss_after_kib": 38808,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 277.924255 milliseconds"
+      ]
+    },
+    {
+      "name": "nodes_id_1000",
+      "ok": true,
+      "rows": 1000,
+      "elapsed_ms": 4.533,
+      "internal_ms": 0.998472,
+      "payload_bytes": 7002,
+      "rss_before_kib": 38808,
+      "rss_after_kib": 38808,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 0.998472 milliseconds"
+      ]
+    },
+    {
+      "name": "nodes_props_1000",
+      "ok": true,
+      "rows": 1000,
+      "elapsed_ms": 133.732,
+      "internal_ms": 7.238448,
+      "payload_bytes": 1691075,
+      "rss_before_kib": 38808,
+      "rss_after_kib": 48172,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 7.238448 milliseconds"
+      ]
+    },
+    {
+      "name": "edges_id_1000",
+      "ok": true,
+      "rows": 1000,
+      "elapsed_ms": 2632.56,
+      "internal_ms": 2626.245301,
+      "payload_bytes": 25613,
+      "rss_before_kib": 48172,
+      "rss_after_kib": 47164,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 2626.245301 milliseconds"
+      ]
+    },
+    {
+      "name": "edges_props_1000",
+      "ok": true,
+      "rows": 1000,
+      "elapsed_ms": 2370.291,
+      "internal_ms": 2332.827674,
+      "payload_bytes": 483818,
+      "rss_before_kib": 46172,
+      "rss_after_kib": 46844,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 2332.827674 milliseconds"
+      ]
+    },
+    {
+      "name": "nodes_id_5000",
+      "ok": true,
+      "rows": 5000,
+      "elapsed_ms": 11.942,
+      "internal_ms": 0.686145,
+      "payload_bytes": 39002,
+      "rss_before_kib": 46844,
+      "rss_after_kib": 46972,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 0.686145 milliseconds"
+      ]
+    },
+    {
+      "name": "nodes_props_5000",
+      "ok": true,
+      "rows": 5000,
+      "elapsed_ms": 592.412,
+      "internal_ms": 23.949018,
+      "payload_bytes": 9589847,
+      "rss_before_kib": 46972,
+      "rss_after_kib": 102464,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 23.949018 milliseconds"
+      ]
+    },
+    {
+      "name": "edges_id_5000",
+      "ok": true,
+      "rows": 5000,
+      "elapsed_ms": 13550.524,
+      "internal_ms": 13515.769993,
+      "payload_bytes": 135732,
+      "rss_before_kib": 102464,
+      "rss_after_kib": 68248,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 13515.769993 milliseconds"
+      ]
+    },
+    {
+      "name": "edges_props_5000",
+      "ok": true,
+      "rows": 5000,
+      "elapsed_ms": 14618.704,
+      "internal_ms": 14399.089507,
+      "payload_bytes": 2312820,
+      "rss_before_kib": 67252,
+      "rss_after_kib": 74036,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 14399.089507 milliseconds"
+      ]
+    },
+    {
+      "name": "nodes_id_10000",
+      "ok": true,
+      "rows": 10000,
+      "elapsed_ms": 28.568,
+      "internal_ms": 1.285651,
+      "payload_bytes": 80033,
+      "rss_before_kib": 74036,
+      "rss_after_kib": 71044,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 1.285651 milliseconds"
+      ]
+    },
+    {
+      "name": "nodes_props_10000",
+      "ok": true,
+      "rows": 10000,
+      "elapsed_ms": 1335.629,
+      "internal_ms": 32.620615,
+      "payload_bytes": 20137038,
+      "rss_before_kib": 71044,
+      "rss_after_kib": 160020,
+      "raw_stats": [
+        "Cached execution: 0",
+        "Query internal execution time: 32.620615 milliseconds"
+      ]
+    },
+    {
+      "name": "edges_id_10000",
+      "ok": false,
+      "elapsed_ms": 15866.271,
+      "error": "ResponseError: Query timed out"
+    },
+    {
+      "name": "edges_props_10000",
+      "ok": false,
+      "elapsed_ms": 15881.632,
+      "error": "ResponseError: Query timed out"
+    }
+  ],
+  "plans": {
+    "unbounded_nodes": "Results\n    Project\n        All Node Scan | (n)",
+    "unbounded_edges": "Results\n    Project\n        Conditional Traverse | (n)-[r]->(m)\n            All Node Scan | (n)",
+    "bounded_nodes_10000": "Results\n    Limit\n        Project\n            All Node Scan | (n)",
+    "bounded_edges_10000": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r]->(m)\n                All Node Scan | (n)"
+  },
+  "indexes": [
+    [
+      "NodeSet",
+      [
+        "id"
+      ],
+      {
+        "id": [
+          "RANGE"
+        ]
+      },
+      {
+        "id": {}
+      },
+      "english",
+      [],
+      "NODE",
+      "OPERATIONAL",
+      {
+        "gcPolicy": 0,
+        "score": 1.0,
+        "lang": "english",
+        "fields": [
+          {
+            "path": "range:id",
+            "name": "range:id",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "range:id:numeric:arr",
+            "name": "range:id:numeric:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": false
+          },
+          {
+            "path": "range:id:string:arr",
+            "name": "range:id:string:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "NONE_INDEXABLE_FIELDS",
+            "name": "NONE_INDEXABLE_FIELDS",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          }
+        ],
+        "numDocuments": 622,
+        "maxDocId": 843,
+        "docTableSize": 46028,
+        "sortablesSize": 0,
+        "docTrieSize": 23258,
+        "numTerms": 0,
+        "numRecords": 640,
+        "invertedSize": 640,
+        "invertedCap": 0,
+        "skipIndexesSize": 0,
+        "scoreIndexesSize": 0,
+        "offsetVecsSize": 0,
+        "offsetVecRecords": 0,
+        "termsSize": 0,
+        "indexingFailures": 0,
+        "totalCollected": 209,
+        "numCycles": 2,
+        "totalMSRun": 136,
+        "lastRunTimeMs": 59
+      }
+    ],
+    [
+      "TextSummary",
+      [
+        "id"
+      ],
+      {
+        "id": [
+          "RANGE"
+        ]
+      },
+      {
+        "id": {}
+      },
+      "english",
+      [],
+      "NODE",
+      "OPERATIONAL",
+      {
+        "gcPolicy": 0,
+        "score": 1.0,
+        "lang": "english",
+        "fields": [
+          {
+            "path": "range:id",
+            "name": "range:id",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "range:id:numeric:arr",
+            "name": "range:id:numeric:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": false
+          },
+          {
+            "path": "range:id:string:arr",
+            "name": "range:id:string:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "NONE_INDEXABLE_FIELDS",
+            "name": "NONE_INDEXABLE_FIELDS",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          }
+        ],
+        "numDocuments": 22649,
+        "maxDocId": 22772,
+        "docTableSize": 1676026,
+        "sortablesSize": 0,
+        "docTrieSize": 838158,
+        "numTerms": 0,
+        "numRecords": 22671,
+        "invertedSize": 22671,
+        "invertedCap": 0,
+        "skipIndexesSize": 0,
+        "scoreIndexesSize": 0,
+        "offsetVecsSize": 0,
+        "offsetVecRecords": 0,
+        "termsSize": 0,
+        "indexingFailures": 0,
+        "totalCollected": 101,
+        "numCycles": 1,
+        "totalMSRun": 112,
+        "lastRunTimeMs": 112
+      }
+    ],
+    [
+      "TextDocument",
+      [
+        "id"
+      ],
+      {
+        "id": [
+          "RANGE"
+        ]
+      },
+      {
+        "id": {}
+      },
+      "english",
+      [],
+      "NODE",
+      "OPERATIONAL",
+      {
+        "gcPolicy": 0,
+        "score": 1.0,
+        "lang": "english",
+        "fields": [
+          {
+            "path": "range:id",
+            "name": "range:id",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "range:id:numeric:arr",
+            "name": "range:id:numeric:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": false
+          },
+          {
+            "path": "range:id:string:arr",
+            "name": "range:id:string:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "NONE_INDEXABLE_FIELDS",
+            "name": "NONE_INDEXABLE_FIELDS",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          }
+        ],
+        "numDocuments": 20946,
+        "maxDocId": 21064,
+        "docTableSize": 1550004,
+        "sortablesSize": 0,
+        "docTrieSize": 763396,
+        "numTerms": 0,
+        "numRecords": 20963,
+        "invertedSize": 20963,
+        "invertedCap": 0,
+        "skipIndexesSize": 0,
+        "scoreIndexesSize": 0,
+        "offsetVecsSize": 0,
+        "offsetVecRecords": 0,
+        "termsSize": 0,
+        "indexingFailures": 0,
+        "totalCollected": 101,
+        "numCycles": 1,
+        "totalMSRun": 110,
+        "lastRunTimeMs": 110
+      }
+    ],
+    [
+      "EntityType",
+      [
+        "id"
+      ],
+      {
+        "id": [
+          "RANGE"
+        ]
+      },
+      {
+        "id": {}
+      },
+      "english",
+      [],
+      "NODE",
+      "OPERATIONAL",
+      {
+        "gcPolicy": 0,
+        "score": 1.0,
+        "lang": "english",
+        "fields": [
+          {
+            "path": "range:id",
+            "name": "range:id",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "range:id:numeric:arr",
+            "name": "range:id:numeric:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": false
+          },
+          {
+            "path": "range:id:string:arr",
+            "name": "range:id:string:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "NONE_INDEXABLE_FIELDS",
+            "name": "NONE_INDEXABLE_FIELDS",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          }
+        ],
+        "numDocuments": 3917,
+        "maxDocId": 4456,
+        "docTableSize": 289858,
+        "sortablesSize": 0,
+        "docTrieSize": 123047,
+        "numTerms": 0,
+        "numRecords": 3931,
+        "invertedSize": 3933,
+        "invertedCap": 0,
+        "skipIndexesSize": 0,
+        "scoreIndexesSize": 0,
+        "offsetVecsSize": 0,
+        "offsetVecRecords": 0,
+        "termsSize": 0,
+        "indexingFailures": 0,
+        "totalCollected": 689,
+        "numCycles": 5,
+        "totalMSRun": 345,
+        "lastRunTimeMs": 56
+      }
+    ],
+    [
+      "Entity",
+      [
+        "id"
+      ],
+      {
+        "id": [
+          "RANGE"
+        ]
+      },
+      {
+        "id": {}
+      },
+      "english",
+      [],
+      "NODE",
+      "OPERATIONAL",
+      {
+        "gcPolicy": 0,
+        "score": 1.0,
+        "lang": "english",
+        "fields": [
+          {
+            "path": "range:id",
+            "name": "range:id",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "range:id:numeric:arr",
+            "name": "range:id:numeric:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": false
+          },
+          {
+            "path": "range:id:string:arr",
+            "name": "range:id:string:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "NONE_INDEXABLE_FIELDS",
+            "name": "NONE_INDEXABLE_FIELDS",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          }
+        ],
+        "numDocuments": 66309,
+        "maxDocId": 81434,
+        "docTableSize": 4906866,
+        "sortablesSize": 0,
+        "docTrieSize": 2569052,
+        "numTerms": 0,
+        "numRecords": 66406,
+        "invertedSize": 66426,
+        "invertedCap": 0,
+        "skipIndexesSize": 0,
+        "scoreIndexesSize": 0,
+        "offsetVecsSize": 0,
+        "offsetVecRecords": 0,
+        "termsSize": 0,
+        "indexingFailures": 0,
+        "totalCollected": 15289,
+        "numCycles": 8,
+        "totalMSRun": 1279,
+        "lastRunTimeMs": 82
+      }
+    ],
+    [
+      "DocumentChunk",
+      [
+        "id"
+      ],
+      {
+        "id": [
+          "RANGE"
+        ]
+      },
+      {
+        "id": {}
+      },
+      "english",
+      [],
+      "NODE",
+      "OPERATIONAL",
+      {
+        "gcPolicy": 0,
+        "score": 1.0,
+        "lang": "english",
+        "fields": [
+          {
+            "path": "range:id",
+            "name": "range:id",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "range:id:numeric:arr",
+            "name": "range:id:numeric:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": false
+          },
+          {
+            "path": "range:id:string:arr",
+            "name": "range:id:string:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "NONE_INDEXABLE_FIELDS",
+            "name": "NONE_INDEXABLE_FIELDS",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          }
+        ],
+        "numDocuments": 22649,
+        "maxDocId": 22771,
+        "docTableSize": 1676026,
+        "sortablesSize": 0,
+        "docTrieSize": 837984,
+        "numTerms": 0,
+        "numRecords": 22671,
+        "invertedSize": 22671,
+        "invertedCap": 0,
+        "skipIndexesSize": 0,
+        "scoreIndexesSize": 0,
+        "offsetVecsSize": 0,
+        "offsetVecRecords": 0,
+        "termsSize": 0,
+        "indexingFailures": 0,
+        "totalCollected": 100,
+        "numCycles": 1,
+        "totalMSRun": 96,
+        "lastRunTimeMs": 96
+      }
+    ],
+    [
+      "Entity_Type",
+      [
+        "id"
+      ],
+      {
+        "id": [
+          "RANGE"
+        ]
+      },
+      {
+        "id": {}
+      },
+      "english",
+      [],
+      "NODE",
+      "OPERATIONAL",
+      {
+        "gcPolicy": 0,
+        "score": 1.0,
+        "lang": "english",
+        "fields": [
+          {
+            "path": "range:id",
+            "name": "range:id",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "range:id:numeric:arr",
+            "name": "range:id:numeric:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": false
+          },
+          {
+            "path": "range:id:string:arr",
+            "name": "range:id:string:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "NONE_INDEXABLE_FIELDS",
+            "name": "NONE_INDEXABLE_FIELDS",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          }
+        ],
+        "numDocuments": 0,
+        "maxDocId": 0,
+        "docTableSize": 0,
+        "sortablesSize": 0,
+        "docTrieSize": 0,
+        "numTerms": 0,
+        "numRecords": 0,
+        "invertedSize": 0,
+        "invertedCap": 0,
+        "skipIndexesSize": 0,
+        "scoreIndexesSize": 0,
+        "offsetVecsSize": 0,
+        "offsetVecRecords": 0,
+        "termsSize": 0,
+        "indexingFailures": 0,
+        "totalCollected": 0,
+        "numCycles": 0,
+        "totalMSRun": 0,
+        "lastRunTimeMs": 0
+      }
+    ],
+    [
+      "RecoveryNode",
+      [
+        "id"
+      ],
+      {
+        "id": [
+          "RANGE"
+        ]
+      },
+      {
+        "id": {}
+      },
+      "english",
+      [],
+      "NODE",
+      "OPERATIONAL",
+      {
+        "gcPolicy": 0,
+        "score": 1.0,
+        "lang": "english",
+        "fields": [
+          {
+            "path": "range:id",
+            "name": "range:id",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "range:id:numeric:arr",
+            "name": "range:id:numeric:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": false
+          },
+          {
+            "path": "range:id:string:arr",
+            "name": "range:id:string:arr",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          },
+          {
+            "path": "NONE_INDEXABLE_FIELDS",
+            "name": "NONE_INDEXABLE_FIELDS",
+            "options": 0,
+            "textWeight": 0.0,
+            "tagCaseSensitive": true
+          }
+        ],
+        "numDocuments": 120047,
+        "maxDocId": 134806,
+        "docTableSize": 8883478,
+        "sortablesSize": 0,
+        "docTrieSize": 5038199,
+        "numTerms": 0,
+        "numRecords": 120132,
+        "invertedSize": 120171,
+        "invertedCap": 0,
+        "skipIndexesSize": 0,
+        "scoreIndexesSize": 0,
+        "offsetVecsSize": 0,
+        "offsetVecRecords": 0,
+        "termsSize": 0,
+        "indexingFailures": 0,
+        "totalCollected": 15101,
+        "numCycles": 7,
+        "totalMSRun": 1418,
+        "lastRunTimeMs": 157
+      }
+    ]
+  ]
+}

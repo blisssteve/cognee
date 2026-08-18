@@ -1,0 +1,170 @@
+{
+  "memory": {
+    "total_graph_sz_mb": 637,
+    "label_matrices_sz_mb": 6,
+    "relation_matrices_sz_mb": 43,
+    "amortized_node_block_sz_mb": 1,
+    "amortized_node_attributes_by_label_sz_mb": {
+      "RecoveryNode": 214,
+      "Entity_Type": 0,
+      "DocumentChunk": 25,
+      "Entity": 129,
+      "EntityType": 10,
+      "TextDocument": 20,
+      "TextSummary": 22,
+      "NodeSet": 0,
+      "CutoverProbe": 0,
+      "CogneeWeeklyHealth": 0
+    },
+    "amortized_unlabeled_nodes_attributes_sz_mb": 0,
+    "amortized_edge_block_sz_mb": 6,
+    "indices_sz_mb": 37,
+    "edge_attribute_type_entries": 12928,
+    "edge_attribute_mb_sum": 124.0,
+    "edge_attribute_top20": [
+      [
+        "contains",
+        72
+      ],
+      [
+        "is_a",
+        20
+      ],
+      [
+        "belongs_to_set",
+        14
+      ],
+      [
+        "is_part_of",
+        5
+      ],
+      [
+        "made_from",
+        5
+      ],
+      [
+        "belongs_to",
+        2
+      ],
+      [
+        "related_to",
+        2
+      ],
+      [
+        "contains_component",
+        1
+      ],
+      [
+        "implements",
+        1
+      ],
+      [
+        "supports",
+        1
+      ],
+      [
+        "uses_technology",
+        1
+      ],
+      [
+        "contains_unicode_responsavel",
+        0
+      ],
+      [
+        "abnormal_allows",
+        0
+      ],
+      [
+        "abnormal_requires",
+        0
+      ],
+      [
+        "abnormal_resolves_to",
+        0
+      ],
+      [
+        "aborted",
+        0
+      ],
+      [
+        "about",
+        0
+      ],
+      [
+        "above_in_hierarchy",
+        0
+      ],
+      [
+        "absent_from",
+        0
+      ],
+      [
+        "accepts",
+        0
+      ]
+    ],
+    "elapsed_ms": 98.6
+  },
+  "config": [
+    {
+      "TIMEOUT": 60000
+    },
+    {
+      "TIMEOUT_DEFAULT": 0
+    },
+    {
+      "TIMEOUT_MAX": 0
+    },
+    {
+      "CACHE_SIZE": 25
+    },
+    {
+      "ASYNC_DELETE": 1
+    },
+    {
+      "OMP_THREAD_COUNT": 16
+    },
+    {
+      "THREAD_COUNT": 4
+    },
+    {
+      "RESULTSET_SIZE": 1000000
+    },
+    {
+      "VKEY_MAX_ENTITY_COUNT": 100000
+    },
+    {
+      "MAX_QUEUED_QUERIES": 100
+    },
+    {
+      "QUERY_MEM_CAPACITY": 0
+    },
+    {
+      "DELTA_MAX_PENDING_CHANGES": 10000
+    },
+    {
+      "NODE_CREATION_BUFFER": 16384
+    },
+    {
+      "CMD_INFO": 1
+    },
+    {
+      "MAX_INFO_QUERIES": 1000
+    },
+    {
+      "EFFECTS_THRESHOLD": 300
+    },
+    {
+      "BOLT_PORT": 65535
+    },
+    {
+      "DELAY_INDEXING": 0
+    },
+    {
+      "IMPORT_FOLDER": "/var/lib/FalkorDB/import/"
+    },
+    {
+      "TEMP_FOLDER": "/tmp"
+    }
+  ]
+}

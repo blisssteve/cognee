@@ -1,0 +1,413 @@
+{
+  "sample": {
+    "elapsed_ms": 4665.876,
+    "internal_ms": 4655.206161,
+    "unique_types": 70,
+    "top": [
+      [
+        "contains",
+        1111
+      ],
+      [
+        "is_a",
+        302
+      ],
+      [
+        "is_part_of",
+        154
+      ],
+      [
+        "belongs_to_set",
+        101
+      ],
+      [
+        "made_from",
+        89
+      ],
+      [
+        "related_to",
+        42
+      ],
+      [
+        "belongs_to",
+        34
+      ],
+      [
+        "supports",
+        18
+      ],
+      [
+        "contains_component",
+        17
+      ],
+      [
+        "uses_technology",
+        16
+      ],
+      [
+        "implements",
+        12
+      ],
+      [
+        "depends_on",
+        10
+      ],
+      [
+        "has_property",
+        8
+      ],
+      [
+        "powered_by",
+        7
+      ],
+      [
+        "configured_by",
+        4
+      ],
+      [
+        "fixes",
+        4
+      ],
+      [
+        "supersedes",
+        4
+      ],
+      [
+        "calls",
+        4
+      ],
+      [
+        "includes",
+        3
+      ],
+      [
+        "has_subsection",
+        3
+      ],
+      [
+        "stores_data_in",
+        2
+      ],
+      [
+        "documented_in",
+        2
+      ],
+      [
+        "contradicts",
+        2
+      ],
+      [
+        "exposes",
+        2
+      ],
+      [
+        "provides_limited_functionality",
+        2
+      ],
+      [
+        "describes",
+        2
+      ],
+      [
+        "supports_server_type",
+        2
+      ],
+      [
+        "represents_rows_as",
+        1
+      ],
+      [
+        "uses",
+        1
+      ],
+      [
+        "reports_unmodified_file",
+        1
+      ],
+      [
+        "routes_to",
+        1
+      ],
+      [
+        "subscribes",
+        1
+      ],
+      [
+        "creates_tasks_on",
+        1
+      ],
+      [
+        "collects_messages_from",
+        1
+      ],
+      [
+        "observed_at",
+        1
+      ],
+      [
+        "modifies",
+        1
+      ],
+      [
+        "has_analysis",
+        1
+      ],
+      [
+        "has_verification",
+        1
+      ],
+      [
+        "has_code_analysis",
+        1
+      ],
+      [
+        "part_of",
+        1
+      ],
+      [
+        "integrates_with",
+        1
+      ],
+      [
+        "deployed_on",
+        1
+      ],
+      [
+        "works_at",
+        1
+      ],
+      [
+        "has_pilot_consult_conversion",
+        1
+      ],
+      [
+        "has_pilot_desex_conversion",
+        1
+      ],
+      [
+        "evolved_into",
+        1
+      ],
+      [
+        "documents",
+        1
+      ],
+      [
+        "applies_to",
+        1
+      ],
+      [
+        "provides_documentation_for",
+        1
+      ],
+      [
+        "identifies",
+        1
+      ],
+      [
+        "updated_platform_to",
+        1
+      ],
+      [
+        "located_in",
+        1
+      ],
+      [
+        "has_endpoint",
+        1
+      ],
+      [
+        "authenticates_to",
+        1
+      ],
+      [
+        "hosted_on",
+        1
+      ],
+      [
+        "monitored_by",
+        1
+      ],
+      [
+        "password_stored_in",
+        1
+      ],
+      [
+        "requires_least_privilege_role_for",
+        1
+      ],
+      [
+        "patient_of",
+        1
+      ],
+      [
+        "completed_on",
+        1
+      ],
+      [
+        "targeted",
+        1
+      ],
+      [
+        "caused",
+        1
+      ],
+      [
+        "caused_by",
+        1
+      ],
+      [
+        "on_date",
+        1
+      ],
+      [
+        "uses_override_policy",
+        1
+      ],
+      [
+        "covered_by",
+        1
+      ],
+      [
+        "catch_up_after",
+        1
+      ],
+      [
+        "provides",
+        1
+      ],
+      [
+        "requires",
+        1
+      ],
+      [
+        "guides",
+        1
+      ]
+    ]
+  },
+  "exact_type_results": [
+    {
+      "type": "contains",
+      "sample_count": 1111,
+      "rows": 1000,
+      "elapsed_ms": 44.99,
+      "internal_ms": 6.142841,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:contains]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "is_a",
+      "sample_count": 302,
+      "rows": 1000,
+      "elapsed_ms": 44.215,
+      "internal_ms": 4.591369,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:is_a]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "is_part_of",
+      "sample_count": 154,
+      "rows": 1000,
+      "elapsed_ms": 58.301,
+      "internal_ms": 7.364227,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:is_part_of]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "belongs_to_set",
+      "sample_count": 101,
+      "rows": 1000,
+      "elapsed_ms": 45.536,
+      "internal_ms": 6.75712,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:belongs_to_set]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "made_from",
+      "sample_count": 89,
+      "rows": 1000,
+      "elapsed_ms": 47.042,
+      "internal_ms": 6.561053,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:made_from]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "related_to",
+      "sample_count": 42,
+      "rows": 1000,
+      "elapsed_ms": 57.026,
+      "internal_ms": 16.441495,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:related_to]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "belongs_to",
+      "sample_count": 34,
+      "rows": 1000,
+      "elapsed_ms": 56.268,
+      "internal_ms": 13.250401,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:belongs_to]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "supports",
+      "sample_count": 18,
+      "rows": 1000,
+      "elapsed_ms": 66.424,
+      "internal_ms": 26.960629,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:supports]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "contains_component",
+      "sample_count": 17,
+      "rows": 1000,
+      "elapsed_ms": 69.979,
+      "internal_ms": 18.864112,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:contains_component]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "uses_technology",
+      "sample_count": 16,
+      "rows": 1000,
+      "elapsed_ms": 61.432,
+      "internal_ms": 20.65648,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:uses_technology]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "implements",
+      "sample_count": 12,
+      "rows": 1000,
+      "elapsed_ms": 70.445,
+      "internal_ms": 29.268302,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:implements]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "depends_on",
+      "sample_count": 10,
+      "rows": 1000,
+      "elapsed_ms": 70.734,
+      "internal_ms": 31.06819,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:depends_on]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "has_property",
+      "sample_count": 8,
+      "rows": 232,
+      "elapsed_ms": 125.549,
+      "internal_ms": 116.216316,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:has_property]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "powered_by",
+      "sample_count": 7,
+      "rows": 1000,
+      "elapsed_ms": 109.088,
+      "internal_ms": 70.310075,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:powered_by]->(m)\n                All Node Scan | (n)"
+    },
+    {
+      "type": "configured_by",
+      "sample_count": 4,
+      "rows": 1000,
+      "elapsed_ms": 67.291,
+      "internal_ms": 29.970103,
+      "plan": "Results\n    Limit\n        Project\n            Conditional Traverse | (n)-[r:configured_by]->(m)\n                All Node Scan | (n)"
+    }
+  ],
+  "labels_count": 10,
+  "relationship_types_count": 12928
+}
