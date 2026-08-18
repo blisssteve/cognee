@@ -82,6 +82,37 @@ def test_search_filter_args_supports_explicit_broaden():
     }
 
 
+def test_inactive_tool_response_is_actionable_and_status_remains_available():
+    plugin = load_plugin()
+    provider = plugin.CogneeMemoryProvider()
+    provider._initialized = False
+    provider._shutting_down = True
+    provider._connection_state = "disconnected"
+    provider._connection_reason = "provider shutdown"
+
+    result = json.loads(provider.handle_tool_call("cognee_add", {"content": "probe"}))
+    assert result["error"] == "Cognee inactive."
+    assert result["reason"] == "provider shutdown"
+    assert "Do not retry" in result["remedy"]
+
+    status = json.loads(provider.handle_tool_call("cognee_status", {}))
+    assert status["active"] is False
+    assert status["state"] == "disconnected"
+    assert status["reason"] == "provider shutdown"
+
+
+def test_inactive_reason_distinguishes_cron_and_initialization_failure():
+    plugin = load_plugin()
+    provider = plugin.CogneeMemoryProvider()
+    provider._cron_skipped = True
+    assert provider.is_active() is False
+    assert provider.inactive_reason() == "cron context skipped"
+
+    provider._cron_skipped = False
+    provider._mode_failure = "sdk-remote connect failed"
+    assert provider.inactive_reason() == "sdk-remote connect failed"
+
+
 def test_config_schema_custom_prompt_default_empty():
     plugin = load_plugin()
     provider = plugin.CogneeMemoryProvider()

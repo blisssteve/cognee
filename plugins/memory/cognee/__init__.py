@@ -975,6 +975,22 @@ class CogneeMemoryProvider(MemoryProvider):
     def name(self) -> str:
         return "cognee"
 
+    def is_active(self) -> bool:
+        """Return local instance liveness without probing the Cognee backend."""
+        return not self._cron_skipped and self._initialized and not self._shutting_down
+
+    def inactive_reason(self) -> str:
+        """Return a sanitized, actionable reason for a dead provider instance."""
+        if self._cron_skipped:
+            return "cron context skipped"
+        if self._shutting_down:
+            return "provider shutdown"
+        if self._mode_failure:
+            return self._sanitize_status_reason(self._mode_failure)
+        if not self._initialized:
+            return "provider not initialized"
+        return ""
+
     def _build_timeouts(self) -> Dict[str, float]:
         """Parse operation timeouts from env, falling back to safe defaults.
 
@@ -2457,7 +2473,22 @@ class CogneeMemoryProvider(MemoryProvider):
 
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs) -> str:
         if self._cron_skipped or not self._initialized:
-            return json.dumps({"error": "Cognee inactive."})
+            reason = self.inactive_reason()
+            if tool_name == "cognee_status":
+                snapshot = self.status_snapshot()
+                snapshot["active"] = False
+                snapshot["reason"] = reason
+                return json.dumps(snapshot)
+            return json.dumps(
+                {
+                    "error": "Cognee inactive.",
+                    "reason": reason,
+                    "remedy": (
+                        "Session memory provider is stopped and will not recover in this "
+                        "session; reopen or resume the session. Do not retry this tool."
+                    ),
+                }
+            )
         try:
             if tool_name == "cognee_add":
                 return self._handle_add(args)
