@@ -159,66 +159,70 @@ async def run_tasks_data_item_incremental(
     else:
         # If data was already processed by Cognee get data id
         data_id = data_item.id
+        async with db_engine.get_async_session() as session:
+            data_point = (
+                await session.execute(select(Data).filter(Data.id == data_id))
+            ).scalar_one_or_none()
 
-    # Check pipeline status, if Data already processed for pipeline before skip current processing
-    async with db_engine.get_async_session() as session:
-        data_point = (
-            await session.execute(select(Data).filter(Data.id == data_id))
-        ).scalar_one_or_none()
-        if data_point:
-            current_status = data_point.pipeline_status.get(pipeline_name, {}).get(str(dataset.id))
-            if (
-                current_status == DataItemStatus.DATA_ITEM_PROCESSING_COMPLETED
-            ):
-                yield {
-                    "run_info": PipelineRunAlreadyCompleted(
-                        pipeline_run_id=pipeline_run_id,
-                        dataset_id=dataset.id,
-                        dataset_name=dataset.name,
-                    ),
-                    "data_id": data_id,
-                }
-                return
+    # Check pipeline status, if Data already processed for pipeline before skip current processing.
+    # Reuse the early-fetched row; open a session only when a status write is needed.
+    if data_point:
+        current_status = data_point.pipeline_status.get(pipeline_name, {}).get(str(dataset.id))
 
-            if (
-                current_status == DataItemStatus.DATA_ITEM_PROCESSING_ERRORED
-                and not _should_retry_errored_items()
-            ):
-                yield {
-                    "run_info": PipelineRunAlreadyCompleted(
-                        pipeline_run_id=pipeline_run_id,
-                        dataset_id=dataset.id,
-                        dataset_name=dataset.name,
-                        payload="Data item previously errored; skipping automatic retry. "
-                        "Set COGNEE_RETRY_ERRORED_ITEMS=true or clear the item status to retry.",
-                    ),
-                    "data_id": data_id,
-                }
-                return
+        if current_status == DataItemStatus.DATA_ITEM_PROCESSING_COMPLETED:
+            yield {
+                "run_info": PipelineRunAlreadyCompleted(
+                    pipeline_run_id=pipeline_run_id,
+                    dataset_id=dataset.id,
+                    dataset_name=dataset.name,
+                ),
+                "data_id": data_id,
+            }
+            return
 
-            missing_file_reason = _missing_local_file_reason(data_point)
-            if missing_file_reason:
+        if (
+            current_status == DataItemStatus.DATA_ITEM_PROCESSING_ERRORED
+            and not _should_retry_errored_items()
+        ):
+            yield {
+                "run_info": PipelineRunAlreadyCompleted(
+                    pipeline_run_id=pipeline_run_id,
+                    dataset_id=dataset.id,
+                    dataset_name=dataset.name,
+                    payload="Data item previously errored; skipping automatic retry. "
+                    "Set COGNEE_RETRY_ERRORED_ITEMS=true or clear the item status to retry.",
+                ),
+                "data_id": data_id,
+            }
+            return
+
+        missing_file_reason = _missing_local_file_reason(data_point)
+        if missing_file_reason:
+            # Persist the terminal errored marker in its own short session.
+            async with db_engine.get_async_session() as session:
                 status_for_pipeline = data_point.pipeline_status.setdefault(pipeline_name, {})
-                status_for_pipeline[str(dataset.id)] = DataItemStatus.DATA_ITEM_PROCESSING_ERRORED
+                status_for_pipeline[str(dataset.id)] = (
+                    DataItemStatus.DATA_ITEM_PROCESSING_ERRORED
+                )
                 await session.merge(data_point)
                 await session.commit()
-                logger.error(
-                    "%s Marked data item %s as errored for dataset %s and skipped pipeline %s.",
-                    missing_file_reason,
-                    data_id,
-                    dataset.id,
-                    pipeline_name,
-                )
-                yield {
-                    "run_info": PipelineRunAlreadyCompleted(
-                        pipeline_run_id=pipeline_run_id,
-                        dataset_id=dataset.id,
-                        dataset_name=dataset.name,
-                        payload=missing_file_reason,
-                    ),
-                    "data_id": data_id,
-                }
-                return
+            logger.error(
+                "%s Marked data item %s as errored for dataset %s and skipped pipeline %s.",
+                missing_file_reason,
+                data_id,
+                dataset.id,
+                pipeline_name,
+            )
+            yield {
+                "run_info": PipelineRunAlreadyCompleted(
+                    pipeline_run_id=pipeline_run_id,
+                    dataset_id=dataset.id,
+                    dataset_name=dataset.name,
+                    payload=missing_file_reason,
+                ),
+                "data_id": data_id,
+            }
+            return
 
     try:
         # Process data based on data_item and list of tasks

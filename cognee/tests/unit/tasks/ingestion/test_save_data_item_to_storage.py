@@ -8,6 +8,7 @@ import pytest
 
 from cognee.modules.ingestion.exceptions import IngestionError
 from cognee.tasks.ingestion.data_item import DataItem
+from cognee.modules.ingestion import StoredFile
 from cognee.tasks.ingestion.save_data_item_to_storage import save_data_item_to_storage
 from cognee.modules.ingestion import StoredFile
 
@@ -22,8 +23,10 @@ async def test_literal_data_item_does_not_fetch_url(monkeypatch):
     content = "https://docs.example.invalid/must-remain-literal"
     save_mock = AsyncMock(return_value="literal-file-path")
     fetch_mock = AsyncMock(side_effect=AssertionError("literal content must not be fetched"))
-    monkeypatch.setattr(mod, "save_data_to_file", save_mock)
+    monkeypatch.setattr(mod, "save_data_to_file_detailed", save_mock)
     monkeypatch.setattr(mod, "fetch_page_content", fetch_mock)
+    stored = StoredFile(file_path="literal-file-path")
+    save_mock.return_value = stored
 
     result = await save_data_item_to_storage(DataItem(data=content, literal_text=True))
 
