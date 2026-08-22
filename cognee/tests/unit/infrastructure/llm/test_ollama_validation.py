@@ -139,7 +139,7 @@ async def test_local_ollama_example_executes_offline(monkeypatch):
         patch.object(LLMGateway, "acreate_structured_output", new=_mock_acreate),
         patch.object(LiteLLMEmbeddingEngine, "embed_text", new=_mock_embed_text),
     ):
-        from examples.demos.local_ollama_example import main
+        from examples.guides.local_ollama_example import main
 
         from cognee.infrastructure.databases.relational import get_relational_config
         from cognee.infrastructure.databases.graph.config import get_graph_config

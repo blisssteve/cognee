@@ -11,8 +11,10 @@ services:
       falkordb:
         condition: service_healthy
     volumes:
+      # Source bind mount is for dev reload only; persistence lives in the
+      # named volumes below (shared with cognee-mcp, both run as uid 1000).
       - ./cognee:/app/cognee
-      - .env:/app/.env
+      - .env:/app/.env:ro
       - ./data:/home/steve/cognee/data
       - /home/steve:/home/steve
       - ladybug_data:/data/ladybug
@@ -93,7 +95,7 @@ services:
       dockerfile: cognee-mcp/Dockerfile
     command: --no-migration
     volumes:
-      - .env:/app/.env
+      - .env:/app/.env:ro
       - ./cognee-mcp/src:/app/src  # Live code reloading
       - ./cognee:/app/.venv/lib/python3.12/site-packages/cognee  # Override installed cognee with local source
       - ./data:/home/steve/cognee/data
@@ -123,6 +125,13 @@ services:
     ports:
       - "8003:8000" # MCP port
       - "5679:5678" # MCP debugger port
+    healthcheck:
+      # The MCP runtime image is python-slim (no curl), so probe with urllib.
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=5).status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
     deploy:
       resources:
         limits:
@@ -255,12 +264,21 @@ services:
       POSTGRES_USER: cognee
       POSTGRES_PASSWORD: cognee
       POSTGRES_DB: cognee_db
+    # Persist data on a named volume so it survives container recreate. The
+    # docker-compose e2e (test_postgres_persistence_across_recreate) depends on
+    # this — without it, a recreated postgres container starts empty.
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
       - 5432:5432
     networks:
       - cognee-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cognee -d cognee_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
 
 networks:
@@ -268,6 +286,8 @@ networks:
     name: cognee-network
 
 volumes:
+  cognee_system:
+  cognee_data:
   postgres_data:
   neo4j_data:
   ladybug_data:
