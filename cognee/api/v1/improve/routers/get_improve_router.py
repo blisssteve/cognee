@@ -61,6 +61,8 @@ def get_improve_router() -> APIRouter:
         - **build_truth_subspace** (Optional[bool]): Build the truth subspace from distilled session learnings (default: False).
 
         Either dataset_name or dataset_id must be provided.
+        - **sessionIds** (Optional[List[str]]): Session identifiers whose cached memory
+          entries are used as input for enrichment.
 
         ## Error Codes
         - **400 Bad Request**: Neither dataset_id nor dataset_name provided
