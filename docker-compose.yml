@@ -293,4 +293,6 @@ volumes:
   ladybug_data:
   falkordb_data:
     external: true
-    name: cognee-main-recovery-falkor-data
+    # Cutover 2026-08-28: recovered RDB-only clone; original crash-loop volume
+    # cognee-main-recovery-falkor-data preserved untouched for forensics.
+    name: falkor-clone-rdb-20260828
