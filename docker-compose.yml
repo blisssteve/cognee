@@ -292,7 +292,8 @@ volumes:
   neo4j_data:
   ladybug_data:
   falkordb_data:
-    external: true
-    # Cutover 2026-08-28: recovered RDB-only clone; original crash-loop volume
-    # cognee-main-recovery-falkor-data preserved untouched for forensics.
-    name: falkor-clone-rdb-20260828
+    # Consolidation 2026-09-01: compose-managed volume seeded from the Aug 28
+    # RDB-only clone (falkor-clone-rdb-20260828, retained as rollback). The
+    # original crash-loop volume cognee-main-recovery-falkor-data stays
+    # untouched for forensics. This volume's name + Compose labels are the
+    # canonical identity the native backup guard verifies.
