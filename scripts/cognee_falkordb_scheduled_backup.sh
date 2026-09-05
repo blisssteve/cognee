@@ -57,6 +57,11 @@ VERSION_TIMEOUT="${VERSION_TIMEOUT:-30}"
 PSQL_TIMEOUT="${PSQL_TIMEOUT:-120}"
 # falkor_cli honors FALKOR_CLI_TIMEOUT when set; default it so capture/version calls are bounded.
 FALKOR_CLI_TIMEOUT="${FALKOR_CLI_TIMEOUT:-30}"
+# Maintenance sentinel consumed by /home/steve/.local/bin/docker-boot-reconciler.sh:
+# while present (and fresh), the host reconciler skips reviving exited restart-policy
+# containers. This script creates it before stopping writers and removes it on every
+# exit path so the reconciler remains the crashed-run safety net.
+MAINTENANCE_SENTINEL="${MAINTENANCE_SENTINEL:-$HOME/.cognee-backup-maintenance}"
 
 usage() {
   cat <<EOF
@@ -587,6 +592,10 @@ on_exit() {
     log "exit=${ec}; recovering only containers stopped by this run"
     restore_stopped_containers || recovery_failed=1
   fi
+  # Remove the maintenance sentinel on EVERY exit path — including recovery
+  # failure — so docker-boot-reconciler can resume its role as the safety net
+  # for any container this run leaves stopped.
+  rm -f "$MAINTENANCE_SENTINEL" 2>/dev/null || true
   release_lock
   if (( recovery_failed != 0 || RECOVERY_FAILURE_SEEN != 0 )); then
     log "ERROR: service recovery failed"
@@ -623,6 +632,11 @@ run_apply() {
   record_service_states "$RUN_DIR/receipts/services_pre.tsv"
   capture_versions_and_images
   MAINTENANCE_STARTED_EPOCH="$(date +%s)"
+  # Freeze the host reconciler BEFORE the first writer stop: docker-boot-reconciler.sh
+  # revives exited restart-policy containers every 5 minutes and a revived writer
+  # invalidates cross-store consistency (PostgreSQL snapshot at T0 vs Falkor SAVE
+  # at T1). The sentinel is removed by on_exit() on every exit path.
+  touch "$MAINTENANCE_SENTINEL"
   for name in "${WRITER_CONTAINERS[@]}"; do stop_container_tracked "$name"; done
   assert_writers_quiesced
   maintenance_deadline_check
@@ -631,14 +645,11 @@ run_apply() {
   # Maintenance-coordination hardening (docker-boot-reconciler gap): the host
   # docker-boot-reconciler.sh timer revives exited restart-policy containers
   # every 5 minutes. assert_writers_quiesced above only proves quiescence at
-  # stop time; pg_dump_and_verify can run for many minutes, during which a
-  # reconciler-revived writer would silently invalidate cross-store consistency
-  # (PostgreSQL snapshot at T0 vs Falkor SAVE at T1 > T0) while every receipt
-  # still passes. Re-verify writer quiescence immediately before Falkor
-  # capture/SAVE. On failure this dies safely: the EXIT trap restores exactly
-  # the containers this run stopped. Residual window between this check and
-  # SAVE is bounded by capture_graph_counts only and requires reconciler
-  # coordination (freeze the docker-reconciler timer) for full closure.
+  # stop time; pg_dump_and_verify can run for many minutes. The maintenance
+  # sentinel (touched above, removed in on_exit) freezes the reconciler for
+  # the whole window, and this second quiescence check verifies that freeze
+  # actually held: on failure this dies safely — the EXIT trap restores
+  # exactly the containers this run stopped.
   assert_writers_quiesced
   maintenance_deadline_check
   capture_graph_counts "$before_graph" || die "pre-maintenance Falkor graph count failed"

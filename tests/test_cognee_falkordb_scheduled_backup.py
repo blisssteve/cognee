@@ -213,6 +213,33 @@ class TestScheduledBackupStatic(ShellTestCase):
         calls = [ln for ln in run_apply.splitlines() if ln.strip() == "assert_writers_quiesced"]
         self.assertEqual(len(calls), 2)
 
+    # --- Maintenance-coordination closure: the reconciler freeze sentinel ---
+    def test_maintenance_sentinel_touched_before_first_writer_stop(self) -> None:
+        run_apply = self.backup[self.backup.index("run_apply()"):]
+        touch_pos = run_apply.index('touch "$MAINTENANCE_SENTINEL"')
+        first_stop = run_apply.index("stop_container_tracked")
+        self.assertLess(touch_pos, first_stop)
+        touches = [ln for ln in run_apply.splitlines() if ln.strip() == 'touch "$MAINTENANCE_SENTINEL"']
+        self.assertEqual(len(touches), 1)
+
+    def test_maintenance_sentinel_default_path_is_overridable(self) -> None:
+        self.assertIn(
+            'MAINTENANCE_SENTINEL="${MAINTENANCE_SENTINEL:-$HOME/.cognee-backup-maintenance}"',
+            self.backup,
+        )
+
+    def test_on_exit_removes_sentinel_unconditionally(self) -> None:
+        on_exit = self.backup[self.backup.index("on_exit()") : self.backup.index("trap on_exit EXIT")]
+        self.assertIn('rm -f "$MAINTENANCE_SENTINEL" 2>/dev/null || true', on_exit)
+        # The removal must not be nested inside any conditional recovery branch:
+        # indent level of the rm line equals the release_lock line (function body
+        # top level), so every exit path removes it.
+        rm_line = next(
+            ln for ln in on_exit.splitlines() if ln.strip().startswith("rm -f \"$MAINTENANCE_SENTINEL\"")
+        )
+        release_line = next(ln for ln in on_exit.splitlines() if ln.strip() == "release_lock")
+        self.assertEqual(len(rm_line) - len(rm_line.lstrip()), len(release_line) - len(release_line.lstrip()))
+
     def test_no_secret_or_env_archive_patterns(self) -> None:
         combined = self.backup + self.restore
         self.assertNotRegex(combined, r"cp\s+[^\n]*\.env")
@@ -660,6 +687,115 @@ pg_dump_and_verify
                     scanned.append(extracted.read())  # type: ignore[union-attr]
             for blob in scanned:
                 self.assertNotIn(canary, blob)
+
+
+    # --- Maintenance-coordination closure: sentinel lifecycle in on_exit ---
+    def test_on_exit_removes_sentinel_on_clean_apply_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sentinel = Path(tmp) / "sentinel"
+            proc = self.run_bash(
+                f"""
+source {BACKUP!s}
+trap - EXIT
+MODE=apply
+MAINTENANCE_SENTINEL='{sentinel}'
+STOPPED_CONTAINERS=()
+touch "$MAINTENANCE_SENTINEL"
+( true; on_exit )
+printf 'rc=%s exists=%s\\n' "$?" "$([[ -e "$MAINTENANCE_SENTINEL" ]] && printf yes || printf no)"
+"""
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("rc=0 exists=no", proc.stdout)
+
+    def test_on_exit_removes_sentinel_even_on_recovery_failure_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sentinel = Path(tmp) / "sentinel"
+            proc = self.run_bash(
+                f"""
+source {BACKUP!s}
+trap - EXIT
+MODE=apply
+MAINTENANCE_SENTINEL='{sentinel}'
+STOPPED_CONTAINERS=()
+RECOVERY_FAILURE_SEEN=1
+touch "$MAINTENANCE_SENTINEL"
+( on_exit ) || true
+printf 'exists=%s\\n' "$([[ -e "$MAINTENANCE_SENTINEL" ]] && printf yes || printf no)"
+"""
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("exists=no", proc.stdout)
+
+
+class TestReconcilerMaintenanceSentinel(ShellTestCase):
+    """The host reconciler must skip revival while a fresh backup sentinel exists.
+
+    docker-boot-reconciler.sh lives outside the repo, so these tests skip when
+    it is absent (e.g. CI) and never invoke the real docker binary: the fresh-
+    sentinel case must exit before any docker call (proven with a failing
+    docker shim), and the stale-sentinel case is exercised against a
+    permissive no-op shim only.
+    """
+
+    RECONCILER = Path.home() / ".local" / "bin" / "docker-boot-reconciler.sh"
+
+    def _run_reconciler(self, sentinel: Path, docker_shim: str) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            shim_dir = Path(tmp) / "bin"
+            shim_dir.mkdir()
+            (shim_dir / "docker").write_text(docker_shim, encoding="utf-8")
+            (shim_dir / "docker").chmod(0o755)
+            return self.run_bash(
+                f"""
+export PATH="{shim_dir}:$PATH"
+export COGNEE_BACKUP_MAINTENANCE_SENTINEL='{sentinel}'
+"{self.RECONCILER}"
+""",
+            )
+
+    @unittest.skipUnless(RECONCILER.is_file(), "host docker-boot-reconciler.sh not present")
+    def test_fresh_sentinel_skips_before_any_docker_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sentinel = Path(tmp) / "sentinel"
+            sentinel.touch()
+            proc = self._run_reconciler(
+                sentinel,
+                "#!/usr/bin/env bash\necho DOCKER-CALLED >&2\nexit 42\n",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("maintenance sentinel active", proc.stdout)
+            self.assertNotIn("DOCKER-CALLED", proc.stderr)
+
+    @unittest.skipUnless(RECONCILER.is_file(), "host docker-boot-reconciler.sh not present")
+    def test_stale_sentinel_is_ignored_and_run_completes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sentinel = Path(tmp) / "sentinel"
+            sentinel.touch()
+            # Age the sentinel past the 120-minute staleness bound.
+            import time
+
+            stale = time.time() - 7200 - 60
+            os.utime(sentinel, (stale, stale))
+            proc = self._run_reconciler(
+                sentinel,
+                "#!/usr/bin/env bash\nexit 0\n",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("stale maintenance sentinel", proc.stdout)
+            self.assertIn("reconcile complete", proc.stdout)
+
+    @unittest.skipUnless(RECONCILER.is_file(), "host docker-boot-reconciler.sh not present")
+    def test_guard_precedes_every_docker_invocation_in_source(self) -> None:
+        src = self.RECONCILER.read_text(encoding="utf-8")
+        guard_pos = src.index("MAINTENANCE_SENTINEL=")
+        first_docker = min(
+            pos
+            for pos in (src.find('"$DOCKERCMD"'), src.find("$DOCKERCMD "))
+            if pos != -1
+        )
+        self.assertLess(guard_pos, first_docker)
+        self.assertIn("-mmin -120", src)
 
 
 class TestRestoreFakeRuntime(ShellTestCase):
