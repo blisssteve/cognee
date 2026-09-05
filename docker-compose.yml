@@ -150,11 +150,9 @@ services:
     restart: always
     image: cognee/cognee-ui:${COGNEE_UI_TAG:-latest}
     environment:
-      # Empty means "derive it from the address the browser used", which is
-      # correct for the default localhost setup. The browser talks to the
-      # backend directly, so when you do set this it must be the address as
-      # seen from the browser, not the `cognee` service name.
-      - COGNEE_BACKEND_URL=${COGNEE_BACKEND_URL:-}
+      # The browser talks to the backend directly, so this must be a
+      # browser-reachable address, not the `cognee` service name.
+      - COGNEE_BACKEND_URL=${COGNEE_BACKEND_URL:-http://wsl-cognee.taile64e8.ts.net}
     depends_on:
       cognee:
         condition: service_healthy
