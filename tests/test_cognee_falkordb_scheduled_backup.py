@@ -334,6 +334,41 @@ class TestScheduledBackupStatic(ShellTestCase):
             self.restore.index("dataset mappings differ"),
         )
 
+    # --- Schema drift: count capture must enumerate, not hardcode table names ---
+    def test_restore_pg_count_capture_enumerates_live_tables(self) -> None:
+        # The drill's actual-count capture must mirror the backup's information_schema
+        # enumeration. A hardcoded dataset_data probe (a table dropped when Cognee moved
+        # to per-dataset UUID-named databases) errors under ON_ERROR_STOP and made the
+        # first real drill fail after restore with "PostgreSQL logical/vector counts
+        # differ" even though the restore itself was byte-correct.
+        self.assertNotIn("for table in datasets dataset_database data dataset_data", self.restore)
+        self.assertIn(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY 1",
+            self.restore,
+        )
+        # Both capture sites (table rows and vector rows) use the same enumeration shape.
+        self.assertEqual(self.restore.count("information_schema.tables"), 1)
+        self.assertEqual(
+            self.restore.count("information_schema.columns WHERE table_schema='public' "
+                               "AND udt_name='vector'"),
+            1,
+        )
+
+    # --- Graph count capture must mirror the backup receipt's 0/0 skip rule ---
+    def test_restore_graph_capture_skips_empty_graphs_like_receipt(self) -> None:
+        # The forced SAVE serializes empty graph keys (Cognee's default cognee_graph)
+        # into dump.rdb; the backup receipt skips 0/0 graphs. Without the identical
+        # skip rule here, the drill fails cmp on an extra line despite a byte-correct
+        # restore (observed in the 2026-09-06 drill: receipt had 1 graph, restored
+        # GRAPH.LIST had cognee_graph 0/0 + the canonical graph at 818/3295).
+        self.assertIn("(( nodes == 0 && edges == 0 )) && continue", self.restore)
+        # The skip happens after count validation and before the row is written.
+        self.assertLess(
+            self.restore.index("invalid restored graph count"),
+            self.restore.index("(( nodes == 0 && edges == 0 )) && continue"),
+        )
+
     # --- Blocker 4: Drive folder must not select first folder by name ---
     def test_drive_never_selects_first_folder_by_name(self) -> None:
         drive = DRIVE.read_text(encoding="utf-8")

@@ -297,9 +297,14 @@ capture_pg_actual() {
   local dir="$1" table
   {
     printf 'database_size_bytes\t%s\n' "$(pg_scalar 'SELECT pg_database_size(current_database())')"
-    for table in datasets dataset_database data dataset_data nodes edges; do
+    # Schema drift tolerance: mirror the backup's dynamic public-table enumeration
+    # instead of hardcoding names. dataset_data was dropped when Cognee moved to
+    # per-dataset UUID-named databases (see capture_pg_receipts in the backup script);
+    # a hardcoded probe errors under ON_ERROR_STOP and corrupts the count capture.
+    while IFS= read -r table; do
+      [[ -n "$table" ]] || continue
       printf 'table:%s\t%s\n' "$table" "$(pg_scalar "SELECT count(*) FROM public.\"${table}\"")"
-    done
+    done < <(pg_scalar "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY 1")
     while IFS= read -r table; do
       [[ -n "$table" ]] || continue
       printf 'vector:%s\t%s\n' "$table" "$(pg_scalar "SELECT count(*) FROM public.\"${table}\"")"
@@ -320,6 +325,11 @@ capture_graph_actual() {
     nodes="$(falkor_cli GRAPH.QUERY "$graph" 'MATCH (n) RETURN count(n)' | awk 'NR==2 {print; exit}')"
     edges="$(falkor_cli GRAPH.QUERY "$graph" 'MATCH ()-[r]->() RETURN count(r)' | awk 'NR==2 {print; exit}')"
     [[ "$nodes" =~ ^[0-9]+$ && "$edges" =~ ^[0-9]+$ ]] || die "invalid restored graph count"
+    # Mirror the backup receipt's skip rule exactly: FalkorDB does not persist empty
+    # graph keys, but an empty key (Cognee's default cognee_graph) can be serialized
+    # into dump.rdb by the forced SAVE. The receipt omits 0/0 graphs; recording them
+    # here would fail cmp on an extra line despite a byte-correct restore.
+    (( nodes == 0 && edges == 0 )) && continue
     printf '%s\t%s\t%s\n' "$graph" "$nodes" "$edges" >>"$target"
   done < <(falkor_cli GRAPH.LIST)
   sort -o "$target" "$target"
