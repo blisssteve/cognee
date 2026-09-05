@@ -1,22 +1,9 @@
 #!/bin/bash
 
 set -e  # Exit on error
-# Source .env file if present (for standalone docker run with mounted .env)
-# This allows users to put MCP-specific vars (TRANSPORT_MODE, API_URL, API_TOKEN) 
-# in .env alongside cognee config, instead of passing them separately via -e flags.
-# Note: Docker's --env-file only passes vars to the container environment,
-# but those are already available. This handles mounted .env files.
-if [ -f "/app/.env" ]; then
-    echo "Loading environment from /app/.env"
-    set -a  # Export all variables
-    source /app/.env
-    set +a
-fi
-
 # ENV is the canonical environment variable (matches what the app reads).
 # ENVIRONMENT is accepted as a deprecated fallback for older deployments.
 ENV="${ENV:-${ENVIRONMENT:-}}"
-echo "Debug mode: $DEBUG"
 echo "Environment: $ENV"
 
 # Install optional dependencies if EXTRAS is set
@@ -134,14 +121,22 @@ if [ -n "$API_URL" ]; then
     fi
 
     ARGS+=("--api-url" "$API_URL")
+    if [ -n "$API_TOKEN" ]; then
+        ARGS+=("--api-token" "$API_TOKEN")
+    fi
 else
     echo "Direct mode: Using local cognee instance"
 fi
 
-# API credentials remain in the process environment. Never place them in argv
-# or print the expanded argument list: both are visible through process/log
-# inspection.
-echo "calling cognee-mcp (credentials supplied via environment)"
+# Echo the launch command with the API token redacted: the container log is
+# readable by anyone with docker access, and the token is a long-lived credential.
+LOG_ARGS=("${ARGS[@]}")
+for i in "${!LOG_ARGS[@]}"; do
+    if [ "${LOG_ARGS[$i]}" = "--api-token" ] && [ $((i + 1)) -lt ${#LOG_ARGS[@]} ]; then
+        LOG_ARGS[$((i + 1))]="<redacted>"
+    fi
+done
+echo "calling cognee-mcp" "${LOG_ARGS[@]}"
 
 if [ "$DEBUG" = "true" ] && { [ "$ENV" = "dev" ] || [ "$ENV" = "local" ]; }; then
     DEBUG_PORT=${DEBUG_PORT:-5678}

@@ -1,25 +1,21 @@
+# Build artefacts and installed dependencies: the image installs its own.
 node_modules
 .next
-out
-dist
-coverage
-.turbo
-.vercel
+*.tsbuildinfo
 
-# local env/log/cache files
+# Never bake a developer's environment into a published image.
 .env
 .env.*
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
+!.env.template
 
-# editor / VCS metadata
+# Not needed to produce a production build. Note the leading **: a bare
+# name only matches a top-level path segment, and every __tests__ here is
+# nested.
+**/__tests__
+Dockerfile
+.dockerignore
 .git
 .gitignore
-.vscode
-.idea
 
 # Legacy ignored local helpers; they reference removed pre-sync graph types.
 src/lib

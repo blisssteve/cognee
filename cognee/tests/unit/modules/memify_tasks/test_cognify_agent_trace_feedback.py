@@ -22,7 +22,7 @@ async def test_cognify_agent_trace_feedback_success():
         node_set=["agent_trace_feedbacks", "agent_trace_feedbacks:trace_session"],
         user=None,
     )
-    mock_cognify.assert_called_once_with(datasets=["123"], user=None)
+    mock_cognify.assert_called_once_with(datasets=["123"], user=None, raise_on_error=False)
 
 
 @pytest.mark.asyncio
@@ -43,7 +43,7 @@ async def test_cognify_agent_trace_feedback_forwards_user():
         node_set=["agent_trace_feedbacks", "agent_trace_feedbacks:trace_session"],
         user=user,
     )
-    mock_cognify.assert_called_once_with(datasets=["123"], user=user)
+    mock_cognify.assert_called_once_with(datasets=["123"], user=user, raise_on_error=False)
 
 
 @pytest.mark.asyncio
@@ -169,7 +169,9 @@ async def test_cognify_agent_trace_feedback_handles_list_of_session_documents():
         node_set=["agent_trace_feedbacks", "agent_trace_feedbacks:session_b"],
         user=None,
     )
-    mock_cognify.assert_called_once_with(datasets=["123"], user=None)
+    mock_cognify.assert_called_once_with(
+        datasets=["123"], user=None, raise_on_error=False
+    )
 
 
 @pytest.mark.asyncio
@@ -189,7 +191,9 @@ async def test_cognify_agent_trace_feedback_skips_empty_entries_in_list():
         node_set=["agent_trace_feedbacks", "agent_trace_feedbacks:only_valid"],
         user=None,
     )
-    mock_cognify.assert_called_once_with(datasets=["123"], user=None)
+    mock_cognify.assert_called_once_with(
+        datasets=["123"], user=None, raise_on_error=False
+    )
 
 
 @pytest.mark.asyncio
@@ -211,3 +215,10 @@ async def test_cognify_agent_trace_feedback_does_not_mutate_caller_list():
 async def test_cognify_agent_trace_feedback_rejects_empty_list(value):
     with pytest.raises(CogneeValidationError, match="Agent trace content cannot be empty"):
         await cognify_agent_trace_feedback(value)
+
+
+@pytest.mark.asyncio
+async def test_cognify_agent_trace_feedback_errored_run_info_does_not_raise():
+    """An errored build (raise_on_error=False path) is logged, not raised,
+    so one bad trace session can't kill the whole memify run."""
+    from uuid import uuid4

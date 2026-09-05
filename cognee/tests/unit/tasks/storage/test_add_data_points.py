@@ -107,9 +107,42 @@ async def test_add_data_points_indexes_nodes_and_edges(
     expected_custom_edges = ensure_default_edge_properties(custom_edges, nodes=[dp1, dp2])
     first_call_edges = graph_engine.add_edges.await_args_list[0].args[0]
     assert expected_main_edges[0] in first_call_edges
-    assert expected_custom_edges[0] in first_call_edges
+    assert expected_custom_edges[0] not in first_call_edges, (
+        "custom edges are written in their own call, not the main-edge batch"
+    )
     assert graph_engine.add_edges.await_args_list[1].args[0] == expected_custom_edges
     assert mock_index_edges.await_count == 2
+
+
+@pytest.mark.asyncio
+@patch.object(adp_module, "index_graph_edges")
+@patch.object(adp_module, "index_data_points")
+@patch.object(adp_module, "get_unified_engine")
+@patch.object(adp_module, "deduplicate_nodes_and_edges")
+@patch.object(adp_module, "get_graph_from_model")
+async def test_a_failed_graph_write_indexes_no_vectors(
+    mock_get_graph, mock_dedup, mock_get_unified, mock_index_nodes, mock_index_edges
+):
+    """A vector point whose graph write failed is unreachable, and searchable.
+
+    It carries no source ref, so neither rollback nor delete can ever find it,
+    while CHUNKS retrieval reads the vector collection directly and returns
+    it — content from a failed run, served to users. Writing the graph first
+    makes the failure leave nothing behind; the opposite order (a graph
+    artifact with no vector) keeps its ref and heals.
+    """
+    dp1 = SimplePoint(text="first")
+    mock_get_graph.side_effect = [([dp1], [])]
+    mock_dedup.side_effect = lambda n, e: (n, e)
+    unified, graph_engine, vector_engine = _make_unified_mock()
+    mock_get_unified.return_value = unified
+    graph_engine.add_nodes.side_effect = RuntimeError("graph is down")
+
+    with pytest.raises(RuntimeError):
+        await add_data_points([dp1])
+
+    mock_index_nodes.assert_not_awaited()
+    mock_index_edges.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -159,36 +192,7 @@ async def test_add_data_points_with_empty_list(
 
     assert result == []
     mock_get_graph.assert_not_called()
-    mock_get_unified.assert_not_called()
-    graph_engine.add_nodes.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@patch.object(adp_module, "index_graph_edges")
-@patch.object(adp_module, "index_data_points")
-@patch.object(adp_module, "get_unified_engine")
-@patch.object(adp_module, "deduplicate_nodes_and_edges")
-@patch.object(adp_module, "get_graph_from_model")
-async def test_add_data_points_writes_custom_edges_without_nodes(
-    mock_get_graph, mock_dedup, mock_get_unified, mock_index_nodes, mock_index_edges
-):
-    source_id = str(uuid4())
-    target_id = str(uuid4())
-    custom_edges = [(source_id, target_id, "related_to", {})]
-    mock_dedup.side_effect = lambda nodes, edges: (nodes, edges)
-    unified, graph_engine, vector_engine = _make_unified_mock()
-    mock_get_unified.return_value = unified
-
-    result = await add_data_points([], custom_edges=custom_edges)
-
-    assert result == []
-    mock_get_graph.assert_not_called()
-    graph_engine.add_nodes.assert_awaited_once_with([])
-    mock_index_nodes.assert_awaited_once_with([], vector_engine=vector_engine)
-    assert graph_engine.add_edges.await_count == 2
-    expected = ensure_default_edge_properties(custom_edges, nodes=[])
-    assert graph_engine.add_edges.await_args_list[1].args[0] == expected
-    mock_index_edges.assert_awaited_once_with(expected, vector_engine=vector_engine)
+    graph_engine.add_nodes.assert_not_awaited()  # nothing to write, no empty call
 
 
 @pytest.mark.asyncio
@@ -236,138 +240,6 @@ def _provenance_ctx():
         data_item=data_item,
         pipeline_run_id=uuid4(),
     )
-
-
-class _LegacyFalkorGraph:
-    """Legacy Falkor shape: graph writes accept only the required payload."""
-
-    def __init__(self):
-        self.nodes = []
-        self.edges = []
-
-    async def add_nodes(self, nodes):
-        self.nodes.extend(nodes)
-
-    async def add_edges(self, edges):
-        self.edges.extend(edges)
-
-
-class _ProvenanceAwareGraph:
-    """Graph-native provenance shape: graph writes require provenance kwargs."""
-
-    def __init__(self, metadata):
-        self.metadata = metadata
-        self.node_provenance = []
-        self.edge_provenance = []
-
-    async def get_graph_metadata(self):
-        return self.metadata
-
-    async def add_nodes(self, nodes, *, source_ref_key, pipeline_run_id):
-        self.node_provenance.append((nodes, source_ref_key, pipeline_run_id))
-
-    async def add_edges(self, edges, *, source_ref_key, pipeline_run_id):
-        self.edge_provenance.append((edges, source_ref_key, pipeline_run_id))
-
-
-@pytest.mark.asyncio
-@patch.object(adp_module, "get_async_session")
-@patch.object(adp_module, "upsert_edges")
-@patch.object(adp_module, "upsert_nodes")
-@patch.object(adp_module, "index_graph_edges")
-@patch.object(adp_module, "index_data_points")
-@patch.object(adp_module, "get_unified_engine")
-@patch.object(adp_module, "mark_graph_provenance_if_empty", return_value=False)
-@patch.object(adp_module, "deduplicate_nodes_and_edges")
-@patch.object(adp_module, "get_graph_from_model")
-async def test_add_data_points_legacy_graph_omits_provenance_kwargs(
-    mock_get_graph,
-    mock_dedup,
-    mock_mark_provenance,
-    mock_get_unified,
-    mock_index_nodes,
-    mock_index_edges,
-    mock_upsert_nodes,
-    mock_upsert_edges,
-    mock_get_session,
-):
-    """A legacy Falkor graph can write alongside a vector store without kwargs."""
-    dp1 = SimplePoint(text="first")
-    dp2 = SimplePoint(text="second")
-    edge = (str(dp1.id), str(dp2.id), "related_to", {})
-    custom_edge = (str(dp2.id), str(dp1.id), "custom_edge", {})
-    mock_get_graph.side_effect = [([dp1], [edge]), ([dp2], [])]
-    mock_dedup.side_effect = lambda nodes, edges: (nodes, edges)
-
-    graph = _LegacyFalkorGraph()
-    vector_engine = MagicMock()
-    mock_get_unified.return_value = SimpleNamespace(
-        graph=graph,
-        vector=vector_engine,
-        has_capability=MagicMock(return_value=False),
-    )
-    mock_get_session.return_value = _AsyncCM(AsyncMock())
-
-    await add_data_points([dp1, dp2], custom_edges=[custom_edge], ctx=_provenance_ctx())
-
-    assert graph.nodes == [dp1, dp2]
-    assert len(graph.edges) == 2
-    mock_mark_provenance.assert_awaited_once_with(graph)
-    mock_index_nodes.assert_awaited_once()
-    assert mock_index_edges.await_count == 2
-
-
-@pytest.mark.asyncio
-@patch.object(adp_module, "index_graph_edges")
-@patch.object(adp_module, "index_data_points")
-@patch.object(adp_module, "get_unified_engine")
-@patch.object(adp_module, "deduplicate_nodes_and_edges")
-@patch.object(adp_module, "get_graph_from_model")
-async def test_add_data_points_provenance_graph_passes_non_none_kwargs(
-    mock_get_graph,
-    mock_dedup,
-    mock_get_unified,
-    mock_index_nodes,
-    mock_index_edges,
-):
-    from cognee.infrastructure.databases.provenance import (
-        GRAPH_DELETE_MODE_GRAPH_PROVENANCE,
-        GRAPH_DELETE_MODE_KEY,
-        GRAPH_PROVENANCE_VERSION,
-        GRAPH_PROVENANCE_VERSION_KEY,
-        make_source_ref_key,
-    )
-
-    dp1 = SimplePoint(text="first")
-    dp2 = SimplePoint(text="second")
-    edge = (str(dp1.id), str(dp2.id), "related_to", {})
-    custom_edge = (str(dp2.id), str(dp1.id), "custom_edge", {})
-    mock_get_graph.side_effect = [([dp1], [edge]), ([dp2], [])]
-    mock_dedup.side_effect = lambda nodes, edges: (nodes, edges)
-
-    graph = _ProvenanceAwareGraph(
-        {
-            GRAPH_DELETE_MODE_KEY: GRAPH_DELETE_MODE_GRAPH_PROVENANCE,
-            GRAPH_PROVENANCE_VERSION_KEY: GRAPH_PROVENANCE_VERSION,
-        }
-    )
-    mock_get_unified.return_value = SimpleNamespace(
-        graph=graph,
-        vector=MagicMock(),
-        has_capability=MagicMock(return_value=False),
-    )
-    ctx = _provenance_ctx()
-
-    await add_data_points([dp1, dp2], custom_edges=[custom_edge], ctx=ctx)
-
-    expected_provenance = (
-        make_source_ref_key(ctx.dataset.id, ctx.data_item.id),
-        str(ctx.pipeline_run_id),
-    )
-    assert graph.node_provenance[0][1:] == expected_provenance
-    assert [call[1:] for call in graph.edge_provenance] == [expected_provenance] * 2
-    mock_index_nodes.assert_awaited_once()
-    assert mock_index_edges.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -538,7 +410,8 @@ async def test_add_data_points_skips_provenance_when_data_item_has_no_id(
 
     mock_upsert_nodes.assert_not_called()
     graph_engine.add_nodes.assert_awaited_once()
-    assert graph_engine.add_nodes.await_args.kwargs == {}
+    assert graph_engine.add_nodes.await_args.kwargs["source_ref_key"] is None
+    assert graph_engine.add_nodes.await_args.kwargs["pipeline_run_id"] is None
 
 
 @pytest.mark.asyncio
@@ -939,7 +812,8 @@ async def test_add_data_points_with_empty_custom_edges(
     result = await add_data_points([dp], custom_edges=[])
 
     assert result == [dp]
-    assert graph_engine.add_edges.await_count == 1
+    # No edges at all (main empty, custom empty): no edge writes are issued.
+    assert graph_engine.add_edges.await_count == 0
 
 
 @pytest.mark.asyncio

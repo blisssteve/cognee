@@ -138,11 +138,40 @@ services:
           cpus: "2.0"
           memory: 4GB
 
-  # NOTE: Frontend is a work in progress and supports minimum amount of features required to be functional.
-  # If you want to use Cognee with a UI environment you can integrate the Cognee MCP Server into Cursor / Claude Desktop / Visual Studio Code (through Cline/Roo)
+  # cognee UI. `--profile ui` runs the published image, so a user without the
+  # repo gets the same thing CI publishes; `--profile ui-dev` builds the
+  # hot-reloading stage from source for frontend work.
+  #
+  # NOTE: the UI is a work in progress and covers the minimum set of features
+  # needed to be functional. For a richer experience you can also integrate the
+  # cognee MCP server into Cursor / Claude Desktop / VS Code (through Cline/Roo).
   frontend:
     container_name: frontend
     restart: always
+    image: cognee/cognee-ui:${COGNEE_UI_TAG:-latest}
+    environment:
+      # Empty means "derive it from the address the browser used", which is
+      # correct for the default localhost setup. The browser talks to the
+      # backend directly, so when you do set this it must be the address as
+      # seen from the browser, not the `cognee` service name.
+      - COGNEE_BACKEND_URL=${COGNEE_BACKEND_URL:-}
+    depends_on:
+      cognee:
+        condition: service_healthy
+    ports:
+      - 3000:3000
+    networks:
+      - cognee-network
+
+  # ROLLBACK UI: Steve's local source-build with all local frontend fixes
+  # (loopback resolver, real /users/me identity, signout fixes). Disabled by
+  # default; enable with `--profile ui-local` to return to the fork UI:
+  #   docker compose --profile ui-local up -d frontend-local
+  frontend-local:
+    container_name: frontend-local
+    restart: always
+    profiles:
+      - ui-local
     env_file:
       - path: ./cognee-frontend/.env.template
       - path: ./cognee-frontend/.env
@@ -153,12 +182,14 @@ services:
       - NEXT_PUBLIC_LOCAL_API_URL=${NEXT_PUBLIC_LOCAL_API_URL:-http://wsl-cognee.taile64e8.ts.net}
       # Server-side Next.js routes should use Docker DNS to reach the API container.
       - LOCAL_API_URL=${LOCAL_API_URL:-http://cognee:8000}
+      # Request-time server URL read by upstream's serverRuntimeConfig.ts (now
+      # imported by the signout/visualize routes); Docker DNS, same target as LOCAL_API_URL.
+      - COGNEE_BACKEND_URL=${COGNEE_BACKEND_URL:-http://cognee:8000}
       - NEXT_PUBLIC_IS_CLOUD_ENVIRONMENT=false
-    # profiles:
-    #     - ui
     build:
       context: ./cognee-frontend
       dockerfile: Dockerfile
+      target: dev
     volumes:
       - ./cognee-frontend/src:/app/src
       - ./cognee-frontend/public:/app/public
