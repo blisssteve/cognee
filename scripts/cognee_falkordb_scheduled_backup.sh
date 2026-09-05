@@ -674,6 +674,11 @@ run_apply() {
   fi
   STOPPED_CONTAINERS=()
   MAINTENANCE_RECOVERED=1
+  # Writers are back and healthy: release the reconciler freeze NOW so
+  # OmniRoute stale-mount/Redis healing is not deferred through packaging
+  # and upload (infraops review 2026-09-05). The on_exit removal stays as
+  # the fallback for failure paths.
+  rm -f "$MAINTENANCE_SENTINEL" 2>/dev/null || true
   record_service_states "$RUN_DIR/receipts/services_post.tsv"
   maintenance_deadline_check
   write_manifest

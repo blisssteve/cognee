@@ -240,6 +240,24 @@ class TestScheduledBackupStatic(ShellTestCase):
         release_line = next(ln for ln in on_exit.splitlines() if ln.strip() == "release_lock")
         self.assertEqual(len(rm_line) - len(rm_line.lstrip()), len(release_line) - len(release_line.lstrip()))
 
+    def test_sentinel_released_after_writer_readiness_before_packaging(self) -> None:
+        # infraops review: the reconciler freeze must not outlive the actual
+        # maintenance window — OmniRoute stale-mount/Redis healing should not
+        # be deferred through packaging/upload.
+        run_apply = self.backup[self.backup.index("run_apply()"):]
+        ready_pos = run_apply.index("wait_writers_ready")
+        release_pos = run_apply.index('rm -f "$MAINTENANCE_SENTINEL"', ready_pos)
+        post_states_pos = run_apply.index('record_service_states "$RUN_DIR/receipts/services_post.tsv"')
+        manifest_pos = run_apply.index("write_manifest")
+        self.assertLess(ready_pos, release_pos)
+        self.assertLess(release_pos, post_states_pos)
+        self.assertLess(post_states_pos, manifest_pos)
+        # Exactly one release inside run_apply; on_exit removal is the fallback.
+        releases = [
+            ln for ln in run_apply.splitlines() if ln.strip() == 'rm -f "$MAINTENANCE_SENTINEL" 2>/dev/null || true'
+        ]
+        self.assertEqual(len(releases), 1)
+
     def test_no_secret_or_env_archive_patterns(self) -> None:
         combined = self.backup + self.restore
         self.assertNotRegex(combined, r"cp\s+[^\n]*\.env")
@@ -732,10 +750,11 @@ class TestReconcilerMaintenanceSentinel(ShellTestCase):
     """The host reconciler must skip revival while a fresh backup sentinel exists.
 
     docker-boot-reconciler.sh lives outside the repo, so these tests skip when
-    it is absent (e.g. CI) and never invoke the real docker binary: the fresh-
-    sentinel case must exit before any docker call (proven with a failing
-    docker shim), and the stale-sentinel case is exercised against a
-    permissive no-op shim only.
+    it is absent (e.g. CI). The reconciler resolves docker via DOCKERCMD
+    (env-overridable, default /usr/bin/docker), so every test exports
+    DOCKERCMD to a shim — no invocation reaches the real docker binary. The
+    fresh-sentinel case must exit before any docker call (failing shim);
+    the stale-sentinel case runs fully against a permissive no-op shim.
     """
 
     RECONCILER = Path.home() / ".local" / "bin" / "docker-boot-reconciler.sh"
@@ -748,7 +767,7 @@ class TestReconcilerMaintenanceSentinel(ShellTestCase):
             (shim_dir / "docker").chmod(0o755)
             return self.run_bash(
                 f"""
-export PATH="{shim_dir}:$PATH"
+export DOCKERCMD="{shim_dir}/docker"
 export COGNEE_BACKUP_MAINTENANCE_SENTINEL='{sentinel}'
 "{self.RECONCILER}"
 """,
