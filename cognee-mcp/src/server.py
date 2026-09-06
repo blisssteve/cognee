@@ -16,7 +16,9 @@ from cognee.shared.usage_logger import log_usage
 import importlib.util
 from contextlib import redirect_stdout
 import mcp.types as types
+import httpx
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.transforms.search import BM25SearchTransform
 from fastmcp.server.transforms.search.base import BaseSearchTransform
 from cognee.modules.storage.utils import JSONEncoder
@@ -1287,6 +1289,43 @@ async def remember(
             return [types.TextContent(type="text", text=f"Error: {error_msg}")]
 
 
+def _recall_http_status(exc: Exception) -> int | None:
+    """HTTP status for status errors, else None. Integer only — never text.
+
+    The status integer is safe to log and to put on the wire; reason_phrase,
+    host, URL and response body are attacker-controlled or credential-bearing
+    and must never be interpolated anywhere.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code
+    return None
+
+
+def _sanitize_recall_error(exc: Exception) -> str:
+    """Build the client-facing message for a failed recall call.
+
+    ToolError text is forwarded verbatim to MCP clients inside
+    CallToolResult(isError=true), so nothing derived from the exception's
+    text may reach the wire. str() of httpx.HTTPStatusError embeds the full
+    request URL (which can carry credentials), the reason phrase and the
+    host are upstream-controlled text, and arbitrary backend exceptions
+    (ValueError from URL parsing, JSONDecodeError from response.json(),
+    litellm key errors) can embed DSNs, API keys and response bodies.
+
+    Clients get a static category message plus, for HTTP status errors,
+    the bare status integer. Caller-owned argument validation errors are
+    surfaced separately, before the backend call, in ``recall``.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"Recall failed: upstream cognee API returned HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.HTTPError):
+        return (
+            "Recall failed: could not reach the cognee API "
+            f"({exc.__class__.__name__})"
+        )
+    return f"Recall failed: unexpected {exc.__class__.__name__} in memory backend"
+
+
 @registry.tool(tags={DEFAULT_TAG, MEMORY_TAG})
 async def recall(
     query: str,
@@ -1324,10 +1363,18 @@ async def recall(
     top_k : int
         Maximum results to return (default: 10).
     """
+    # Argument validation runs BEFORE the backend try-block: its ValueErrors
+    # are our own caller-facing text (safe to surface verbatim), while any
+    # ValueError escaping the backend itself (DSN parsing, response.json(),
+    # litellm key handling) must never be trusted onto the wire or the log.
+    try:
+        normalized_top_k = validate_top_k(top_k)
+        dataset_list = parse_csv_list(datasets)
+    except ValueError as e:
+        raise ToolError(f"Recall failed: {e}") from None
+
     with redirect_stdout(sys.stderr):
         try:
-            normalized_top_k = validate_top_k(top_k)
-            dataset_list = parse_csv_list(datasets)
             results = await cognee_client.recall(
                 query_text=query,
                 search_type=search_type,
@@ -1343,9 +1390,24 @@ async def recall(
                 )
             ]
         except Exception as e:
-            error_msg = f"Recall failed: {str(e)}"
-            logger.error(error_msg)
-            return [types.TextContent(type="text", text=f"Error: {error_msg}")]
+            # Raising ToolError makes FastMCP emit a proper error envelope
+            # (CallToolResult with isError=true). Returning TextContent here —
+            # as this used to — reported backend failures (e.g. HTTP 401) as
+            # successful tool calls.
+            #
+            # The persistent log gets a static category and the HTTP status
+            # integer only. NEVER log str(e)/repr(e)/URL/response body here:
+            # the message can carry DSNs, API keys, credentials-in-URL, and
+            # upstream bodies that echo key prefixes — and this file log
+            # outlives the request. `from None` suppresses the original
+            # exception in standard traceback rendering; it does not erase
+            # the exception's internal __context__.
+            logger.error(
+                "Recall failed: category=%s status=%s",
+                type(e).__name__,
+                _recall_http_status(e),
+            )
+            raise ToolError(_sanitize_recall_error(e)) from None
 
 
 @registry.tool(tags={DEFAULT_TAG, MEMORY_TAG})
@@ -1670,6 +1732,22 @@ def load_class(model_file, model_name):
     return model_class
 
 
+def resolve_api_token(cli_token: str | None = None) -> str | None:
+    """Resolve the API-mode auth token with stable precedence.
+
+    Order: explicit ``--api-token`` CLI argument > ``COGNEE_API_KEY``
+    (canonical, sent as X-Api-Key) > ``COGNEE_API_TOKEN`` (legacy fallback).
+
+    The fallback mirrors the core CLI's API dispatch (cognee/cli/api_dispatch.py),
+    which accepts both names for the same credential. It matters because
+    entrypoint.sh only forwards ``--api-token`` when ``API_TOKEN`` is exported;
+    deployments that supply ``COGNEE_API_TOKEN`` through env_file rely on env
+    resolution here, and without it the client sends no auth header at all and
+    the backend rejects every call with 401.
+    """
+    return cli_token or os.getenv("COGNEE_API_KEY") or os.getenv("COGNEE_API_TOKEN") or None
+
+
 async def main():
     global cognee_client
 
@@ -1755,9 +1833,10 @@ async def main():
 
     parser.add_argument(
         "--api-token",
-        default=os.getenv("COGNEE_API_KEY"),
+        default=None,
         help="Authentication token for the API, sent as X-Api-Key (required if the API has "
-        "authentication enabled). Can also be set via the COGNEE_API_KEY env var.",
+        "authentication enabled). Env fallback: COGNEE_API_KEY first, then legacy "
+        "COGNEE_API_TOKEN. An explicit argument wins over both.",
     )
 
     # Cognee Cloud connection options
@@ -1777,8 +1856,9 @@ async def main():
 
     args = parser.parse_args()
 
-    # Initialize the global CogneeClient
-    cognee_client = CogneeClient(api_url=args.api_url, api_token=args.api_token)
+    # Initialize the global CogneeClient. resolve_api_token applies the
+    # documented env fallback chain (CLI > COGNEE_API_KEY > COGNEE_API_TOKEN).
+    cognee_client = CogneeClient(api_url=args.api_url, api_token=resolve_api_token(args.api_token))
 
     host = args.host
     port = int(args.port)

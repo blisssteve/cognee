@@ -140,6 +140,68 @@ def build_completion_prompts(
     return user_prompt, resolved_system_prompt
 
 
+EMPTY_CONTEXT_COMPLETION = (
+    "No relevant information was found for this question."
+)
+
+# The only history shape that can ground an answer on its own: rendered QA turns
+# from SessionManager.format_entries (cognee/infrastructure/session/session_manager.py).
+# Detection is deliberately positive — an unknown channel that starts riding
+# conversation_history fails toward the guard (and the honest no-results answer),
+# never toward a fabricated completion.
+_CONVERSATION_TURN_MARKERS = ("QUESTION:", "ANSWER:")
+
+
+def _history_grounds_answer(conversation_history: Optional[str]) -> bool:
+    """True when the history records real conversational turns.
+
+    Several channels ride ``conversation_history`` without being evidence:
+    durable user preferences (``## What this user prefers``), the active session
+    guidance block (``## Active session guidance``), and the bare
+    ``Previous conversation:`` wrapper with no entries behind it. They tell the
+    model *how* to answer, not *what was said*, so none of them may silence the
+    empty-context guard; a rendered QA turn can, because a follow-up question
+    ("what did you just say?") is answerable from the turns alone even when
+    retrieval matched nothing this turn.
+    """
+    if not isinstance(conversation_history, str):
+        return False
+    for line in conversation_history.splitlines():
+        for marker in _CONVERSATION_TURN_MARKERS:
+            if line.startswith(marker) and line[len(marker) :].strip():
+                return True
+    return False
+
+
+def _is_empty_retrieval_context(
+    context: Any,
+    response_model: Type,
+    conversation_history: Optional[str] = None,
+) -> bool:
+    """True when this completion has nothing at all to answer from.
+
+    All three gates must hold to short-circuit:
+
+    * ``response_model`` — planning/steering calls (e.g. the agentic retriever's
+      ``AgentStep`` steps) legitimately start with an empty context and must keep
+      reaching the LLM, so anything but ``str`` never short-circuits.
+    * ``conversation_history`` — history containing real QA turns can ground a
+      follow-up answer on its own and lifts the guard. Guidance-only channels
+      (preferences, session guidance, a blank wrapper) do not; see
+      :func:`_history_grounds_answer`.
+    * ``context`` — only a string that is blank after stripping counts as empty.
+      A non-string payload cannot be judged for emptiness here, and no-match is
+      not graph-empty: the guard reports "nothing was found", never *why*.
+    """
+    if response_model is not str:
+        return False
+    if _history_grounds_answer(conversation_history):
+        return False
+    if not isinstance(context, str):
+        return False
+    return not context.strip()
+
+
 async def generate_completion(
     query: str,
     context: str,
@@ -150,6 +212,26 @@ async def generate_completion(
     response_model: Type = str,
 ) -> Any:
     """Generates a completion using LLM with given context and prompts."""
+    if _is_empty_retrieval_context(context, response_model, conversation_history):
+        # Empty-retrieval guard: an LLM called over an empty context does not
+        # say "I found nothing" — it fabricates a confident, normal-looking
+        # answer, which callers then surface as an ordinary HTTP-200 success.
+        # Return a deterministic marker instead of billing that completion.
+        # The marker stays neutral on purpose: no matches does not mean the
+        # graph is empty, so it prescribes no recovery (no "add data and
+        # cognify") — deciding *why* retrieval came back empty is a caller's
+        # job, with evidence this layer does not have. History that records
+        # real conversational turns lifts the guard (the answer can be grounded
+        # in them); guidance-only channels never do.
+        with new_span("cognee.llm.completion") as span:
+            span.set_attribute("cognee.llm.empty_context_shortcircuit", True)
+            span.set_attribute("cognee.llm.query_length", len(query))
+            span.set_attribute(
+                COGNEE_RESULT_SUMMARY,
+                "Empty retrieval context: deterministic no-information answer (no LLM call)",
+            )
+            return EMPTY_CONTEXT_COMPLETION
+
     user_prompt, system_prompt = build_completion_prompts(
         query=query,
         context=context,
