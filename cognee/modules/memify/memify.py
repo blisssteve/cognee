@@ -1,27 +1,27 @@
-from typing import Union, Optional, List, Sequence, Type, Any
+from collections.abc import Sequence
+from typing import Any
 from uuid import UUID
 from importlib import import_module
 import json
 
-from cognee.shared.logging_utils import get_logger
-from cognee.modules.data.constants import DEFAULT_DATASET_NAME
-
-from cognee.modules.retrieval.utils.brute_force_triplet_search import get_memory_fragment
 from cognee.context_global_variables import set_database_global_context_variables
-from cognee.modules.engine.models.node_set import NodeSet
-from cognee.modules.pipelines import run_pipeline
-from cognee.modules.pipelines.tasks.task import Task
-from cognee.modules.users.models import User
-from cognee.modules.pipelines.layers.resolve_authorized_user_datasets import (
-    resolve_authorized_user_datasets,
-)
-from cognee.modules.engine.operations.setup import setup
-from cognee.modules.pipelines.layers.pipeline_execution_mode import get_pipeline_executor
 from cognee.memify_pipelines.memify_default_tasks import (
     get_default_memify_enrichment_tasks,
     get_default_memify_extraction_tasks,
 )
 from cognee.memify_pipelines.memify_task_registry import resolve_memify_tasks
+from cognee.modules.data.constants import DEFAULT_DATASET_NAME
+from cognee.modules.engine.models.node_set import NodeSet
+from cognee.modules.engine.operations.setup import setup
+from cognee.modules.pipelines import run_pipeline
+from cognee.modules.pipelines.layers.pipeline_execution_mode import get_pipeline_executor
+from cognee.modules.pipelines.layers.resolve_authorized_user_datasets import (
+    resolve_authorized_user_datasets,
+)
+from cognee.modules.pipelines.tasks.task import Task
+from cognee.modules.retrieval.utils.brute_force_triplet_search import get_memory_fragment
+from cognee.modules.users.models import User
+from cognee.shared.logging_utils import get_logger
 
 logger = get_logger("memify")
 
@@ -34,7 +34,7 @@ _MEMIFY_TASK_NAME_MAP = {
 }
 
 
-def _resolve_task_reference(task_reference: Union[Task, str]) -> Task:
+def _resolve_task_reference(task_reference: Task | str) -> Task:
     """Resolve API-provided task names into Task instances.
 
     The Python API accepts Task objects, while the HTTP DTO documents task lists
@@ -58,15 +58,15 @@ def _resolve_task_reference(task_reference: Union[Task, str]) -> Task:
     return Task(executable)
 
 
-def _resolve_task_list(task_list: Union[List[Task], List[str]]) -> List[Task]:
+def _resolve_task_list(task_list: list[Task] | list[str]) -> list[Task]:
     return [_resolve_task_reference(task_reference) for task_reference in task_list]
 
 
-def _task_list_contains(task_list: List[Task], task_name: str) -> bool:
+def _task_list_contains(task_list: list[Task], task_name: str) -> bool:
     return any(getattr(task.executable, "__name__", "") == task_name for task in task_list)
 
 
-def _merge_node_name_into_data(data: Optional[Any], node_name: Optional[List[str]]) -> Any:
+def _merge_node_name_into_data(data: Any | None, node_name: list[str] | None) -> Any:
     """Expose top-level improve/memify node_name to custom extraction tasks.
 
     The standard memify path only uses node_name when no explicit data is passed.
@@ -98,15 +98,15 @@ def _merge_node_name_into_data(data: Optional[Any], node_name: Optional[List[str
 
 
 async def memify(
-    extraction_tasks: Optional[Sequence[Union[Task, str]]] = None,
-    enrichment_tasks: Optional[Sequence[Union[Task, str]]] = None,
-    data: Optional[Any] = None,
-    dataset: Union[str, UUID] = DEFAULT_DATASET_NAME,
+    extraction_tasks: Sequence[Task | str] | None = None,
+    enrichment_tasks: Sequence[Task | str] | None = None,
+    data: Any | None = None,
+    dataset: str | UUID = DEFAULT_DATASET_NAME,
     user: User = None,
-    node_type: Optional[Type] = NodeSet,
-    node_name: Optional[List[str]] = None,
-    vector_db_config: Optional[dict] = None,
-    graph_db_config: Optional[dict] = None,
+    node_type: type | None = NodeSet,
+    node_name: list[str] | None = None,
+    vector_db_config: dict | None = None,
+    graph_db_config: dict | None = None,
     run_in_background: bool = False,
 ):
     """

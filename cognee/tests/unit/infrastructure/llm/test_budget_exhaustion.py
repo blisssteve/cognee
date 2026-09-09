@@ -29,8 +29,8 @@ which is what these tests pin. Two failure directions matter equally:
 import litellm
 import pytest
 from instructor.core.exceptions import FailedAttempt, InstructorRetryException
-from tenacity import RetryError
 from tenacity import Future as TenacityFuture
+from tenacity import RetryError
 
 from cognee.infrastructure.llm.exceptions import (
     LLMPaymentRequiredError,
@@ -283,7 +283,8 @@ class TestCauseChainWalk:
         try:
             try:
                 raise _rate_limit_error(LITELLM_BUDGET_MESSAGES[0])
-            except Exception:
+            except litellm.RateLimitError:
+                # Deliberately unchained: the test needs __context__ without __cause__.
                 raise ValueError("secondary failure during cleanup")
         except ValueError as e:
             unrelated = e

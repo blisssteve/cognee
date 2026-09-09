@@ -1,22 +1,22 @@
 import asyncio
+import json
 import logging
+from typing import Any
 from uuid import UUID
 
-import cognee
-from typing import Any, Dict, List, Optional, Set
-
-import json
 from pydantic import BaseModel
 from sqlalchemy import bindparam, text
+
+import cognee
 from cognee.infrastructure.databases.graph import get_graph_engine
 from cognee.infrastructure.databases.relational import get_relational_engine
 from cognee.infrastructure.engine.models.DataPoint import DataPoint
 from cognee.infrastructure.llm.LLMGateway import LLMGateway
-from cognee.modules.pipelines.tasks.task import Task
-from cognee.modules.engine.models.Entity import Entity
-from cognee.tasks.storage import add_data_points
 from cognee.infrastructure.llm.prompts import render_prompt
 from cognee.modules.engine.models import EntityType
+from cognee.modules.engine.models.Entity import Entity
+from cognee.modules.pipelines.tasks.task import Task
+from cognee.tasks.storage import add_data_points
 
 prompt_name = "consolidate_entity_details.txt"
 
@@ -28,9 +28,9 @@ class NodeDescription(BaseModel):
 # region get_entities_with_neighborhood helper functions
 async def get_indexed_entity_nodes_by_name(
     graph_engine,
-    node_name_values: List[str],
-    limit: Optional[int] = None,
-) -> List[tuple[str, Dict[str, Any]]]:
+    node_name_values: list[str],
+    limit: int | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
     """Resolve entity node names through the Entity_name vector payload table.
 
     Ladybug name scans over the Node table are expensive on the canonical graph.
@@ -70,8 +70,8 @@ async def get_indexed_entity_nodes_by_name(
 
 async def get_all_entity_nodes(
     graph_engine,
-    limit: Optional[int] = None,
-    node_names: Optional[List[str]] = None,
+    limit: int | None = None,
+    node_names: list[str] | None = None,
 ):
     """Retrieve Entity nodes, optionally bounded and filtered by node name.
 
@@ -79,7 +79,9 @@ async def get_all_entity_nodes(
     target a small area of the graph with payloads such as
     ``{"nodeName":["steve"],"limit":100}`` instead of scanning every entity.
     """
-    raw_node_names = [str(name).strip() for name in (node_names or []) if name and str(name).strip()]
+    raw_node_names = [
+        str(name).strip() for name in (node_names or []) if name and str(name).strip()
+    ]
     node_name_values = sorted(
         {
             variant
@@ -132,8 +134,8 @@ async def get_all_entity_nodes(
 
 
 async def get_entity_neighborhood(
-    node_id: str, props: Dict[str, Any], graph_engine
-) -> Dict[str, Any]:
+    node_id: str, props: dict[str, Any], graph_engine
+) -> dict[str, Any]:
     """Fetch and format data for a single entity node."""
     edges, neighbors = await asyncio.gather(
         graph_engine.get_edges(node_id),
@@ -150,15 +152,15 @@ async def get_entity_neighborhood(
 
 
 def get_entity_properties(
-    props: Dict[str, Any], properties: Optional[Set[str]] = None
-) -> Dict[str, Any]:
+    props: dict[str, Any], properties: set[str] | None = None
+) -> dict[str, Any]:
     """Keep only relevant entity properties."""
     if properties is None:
         properties = {"id", "description", "name"}
     return {k: v for k, v in props.items() if k in properties}
 
 
-def format_edges(edges: List[Any]) -> Dict[str, str]:
+def format_edges(edges: list[Any]) -> dict[str, str]:
     """Map target node IDs to relationship names.
 
     Handles multiple graph adapter edge tuple formats:
@@ -194,14 +196,14 @@ def format_edges(edges: List[Any]) -> Dict[str, str]:
 
 
 def format_neighbors(
-    neighbors: List[Dict[str, Any]], node_fields: Optional[Set[str]] = None
-) -> tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    neighbors: list[dict[str, Any]], node_fields: set[str] | None = None
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """Filter neighbor fields and exclude those with only an ID, returning EntityType separately."""
     if node_fields is None:
         node_fields = {"id", "name", "description", "text", "type"}
 
     entity_type = None
-    filtered_neighbors: List[Dict[str, Any]] = []
+    filtered_neighbors: list[dict[str, Any]] = []
     for neighbor in neighbors:
         if neighbor.get("type") == "EntityType":
             entity_type = neighbor
@@ -214,7 +216,7 @@ def format_neighbors(
 # endregion
 
 
-async def get_entities_with_neighborhood(args) -> List[Dict[str, Any]]:
+async def get_entities_with_neighborhood(args) -> list[dict[str, Any]]:
     """Iterate through Entity nodes and fetch their edges and neighbor nodes.
 
     When called through the HTTP improve API, ``args`` may be a JSON string or
@@ -265,7 +267,7 @@ async def get_entities_with_neighborhood(args) -> List[Dict[str, Any]]:
 
 
 # region consolidate_entity_descriptions helper functions
-def load_metadata_to_dict(value: Any) -> Dict[str, Any]:
+def load_metadata_to_dict(value: Any) -> dict[str, Any]:
     if isinstance(value, str):
         try:
             return json.loads(value)
@@ -338,7 +340,7 @@ async def generate_consolidated_entity(node, system_prompt) -> Entity:
 # endregion
 
 
-async def generate_consolidated_entities(nodes) -> List[DataPoint]:
+async def generate_consolidated_entities(nodes) -> list[DataPoint]:
     system_prompt = render_prompt(prompt_name, {})
 
     consolidate_entity_descriptions_tasks = (

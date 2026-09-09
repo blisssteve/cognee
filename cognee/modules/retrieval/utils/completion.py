@@ -2,12 +2,13 @@ import asyncio
 import json
 import logging
 import os
-from typing import Any, List, Optional, Tuple, Type
+from typing import Any, Optional, Tuple
+
 from cognee.infrastructure.llm.LLMGateway import LLMGateway
-from cognee.infrastructure.llm.streaming.token_sink import answer_scope
 from cognee.infrastructure.llm.pipeline_stage import pipeline_stage
-from cognee.infrastructure.llm.prompts import render_prompt, read_query_prompt
-from cognee.modules.observability import new_span, COGNEE_RESULT_SUMMARY
+from cognee.infrastructure.llm.prompts import read_query_prompt, render_prompt
+from cognee.infrastructure.llm.streaming.token_sink import answer_scope
+from cognee.modules.observability import COGNEE_RESULT_SUMMARY, new_span
 
 
 def _get_search_llm_override():
@@ -60,18 +61,19 @@ def _get_search_llm_override():
 async def _generate_completion_with_override(
     text_input: str,
     system_prompt: str,
-    response_model: Type,
+    response_model: type,
     override_config: dict,
 ) -> Any:
     """Generate completion using a custom LLM configuration (bypasses BAML cache)."""
     try:
         from baml_py import ClientRegistry
+
         from cognee.infrastructure.llm.structured_output_framework.baml.baml_client import b
-        from cognee.infrastructure.llm.structured_output_framework.baml.baml_src.extraction.create_dynamic_baml_type import (
-            create_dynamic_baml_type,
-        )
         from cognee.infrastructure.llm.structured_output_framework.baml.baml_client.type_builder import (
             TypeBuilder,
+        )
+        from cognee.infrastructure.llm.structured_output_framework.baml.baml_src.extraction.create_dynamic_baml_type import (
+            create_dynamic_baml_type,
         )
 
         # Create a custom client registry for search
@@ -115,9 +117,9 @@ def build_completion_prompts(
     context: Any,
     user_prompt_path: str,
     system_prompt_path: str,
-    system_prompt: Optional[str] = None,
-    conversation_history: Optional[str] = None,
-) -> Tuple[str, str]:
+    system_prompt: str | None = None,
+    conversation_history: str | None = None,
+) -> tuple[str, str]:
     """Assemble the exact ``(user_prompt, system_prompt)`` pair a completion sends.
 
     Pure and side-effect free. ``generate_completion`` builds its prompts here, and so
@@ -140,9 +142,7 @@ def build_completion_prompts(
     return user_prompt, resolved_system_prompt
 
 
-EMPTY_CONTEXT_COMPLETION = (
-    "No relevant information was found for this question."
-)
+EMPTY_CONTEXT_COMPLETION = "No relevant information was found for this question."
 
 # The only history shape that can ground an answer on its own: rendered QA turns
 # from SessionManager.format_entries (cognee/infrastructure/session/session_manager.py).
@@ -152,7 +152,7 @@ EMPTY_CONTEXT_COMPLETION = (
 _CONVERSATION_TURN_MARKERS = ("QUESTION:", "ANSWER:")
 
 
-def _history_grounds_answer(conversation_history: Optional[str]) -> bool:
+def _history_grounds_answer(conversation_history: str | None) -> bool:
     """True when the history records real conversational turns.
 
     Several channels ride ``conversation_history`` without being evidence:
@@ -175,8 +175,8 @@ def _history_grounds_answer(conversation_history: Optional[str]) -> bool:
 
 def _is_empty_retrieval_context(
     context: Any,
-    response_model: Type,
-    conversation_history: Optional[str] = None,
+    response_model: type,
+    conversation_history: str | None = None,
 ) -> bool:
     """True when this completion has nothing at all to answer from.
 
@@ -207,9 +207,9 @@ async def generate_completion(
     context: str,
     user_prompt_path: str,
     system_prompt_path: str,
-    system_prompt: Optional[str] = None,
-    conversation_history: Optional[str] = None,
-    response_model: Type = str,
+    system_prompt: str | None = None,
+    conversation_history: str | None = None,
+    response_model: type = str,
 ) -> Any:
     """Generates a completion using LLM with given context and prompts."""
     if _is_empty_retrieval_context(context, response_model, conversation_history):
@@ -241,31 +241,30 @@ async def generate_completion(
         conversation_history=conversation_history,
     )
 
-    with pipeline_stage("query"):
-        with new_span("cognee.llm.completion") as span:
-            span.set_attribute("cognee.llm.prompt_path", system_prompt_path)
-            span.set_attribute("cognee.llm.context_length", len(context))
-            span.set_attribute("cognee.llm.query_length", len(query))
+    with pipeline_stage("query"), new_span("cognee.llm.completion") as span:
+        span.set_attribute("cognee.llm.prompt_path", system_prompt_path)
+        span.set_attribute("cognee.llm.context_length", len(context))
+        span.set_attribute("cognee.llm.query_length", len(query))
 
-            override_config = _get_search_llm_override()
-            if override_config:
-                result = await _generate_completion_with_override(
-                    text_input=user_prompt,
-                    system_prompt=system_prompt,
-                    response_model=response_model,
-                    override_config=override_config,
-                )
-            else:
-                result = await LLMGateway.acreate_structured_output(
-                    text_input=user_prompt,
-                    system_prompt=system_prompt,
-                    response_model=response_model,
-                )
+        override_config = _get_search_llm_override()
+        if override_config:
+            result = await _generate_completion_with_override(
+                text_input=user_prompt,
+                system_prompt=system_prompt,
+                response_model=response_model,
+                override_config=override_config,
+            )
+        else:
+            result = await LLMGateway.acreate_structured_output(
+                text_input=user_prompt,
+                system_prompt=system_prompt,
+                response_model=response_model,
+            )
 
-            if isinstance(result, str):
-                span.set_attribute("cognee.llm.response_length", len(result))
-            span.set_attribute(COGNEE_RESULT_SUMMARY, "LLM completion generated")
-            return result
+        if isinstance(result, str):
+            span.set_attribute("cognee.llm.response_length", len(result))
+        span.set_attribute(COGNEE_RESULT_SUMMARY, "LLM completion generated")
+        return result
 
 
 async def generate_answer(
@@ -273,9 +272,9 @@ async def generate_answer(
     context: str,
     user_prompt_path: str,
     system_prompt_path: str,
-    system_prompt: Optional[str] = None,
-    conversation_history: Optional[str] = None,
-    response_model: Type = str,
+    system_prompt: str | None = None,
+    conversation_history: str | None = None,
+    response_model: type = str,
 ) -> Any:
     """The one completion a listening client may watch.
 
@@ -306,14 +305,14 @@ async def generate_answer(
 
 
 async def generate_completion_batch(
-    query_batch: List[str],
-    context: List[str],
+    query_batch: list[str],
+    context: list[str],
     user_prompt_path: str,
     system_prompt_path: str,
-    system_prompt: Optional[str] = None,
-    conversation_history: Optional[str] = "",
-    response_model: Type = str,
-) -> List[Any]:
+    system_prompt: str | None = None,
+    conversation_history: str | None = "",
+    response_model: type = str,
+) -> list[Any]:
     """Generates completions for a batch of queries in parallel."""
     return await asyncio.gather(
         *[
@@ -338,10 +337,10 @@ async def generate_session_completion_with_optional_summary(
     conversation_history: str,
     user_prompt_path: str,
     system_prompt_path: str,
-    system_prompt: Optional[str] = None,
-    response_model: Type = str,
+    system_prompt: str | None = None,
+    response_model: type = str,
     summarize_context: bool = False,
-) -> Tuple[Any, str, Any]:
+) -> tuple[Any, str, Any]:
     """
     Run LLM completion (and optionally summarization) for the session-manager flow.
     Returns (completion, context_to_store, feedback_result).
@@ -376,10 +375,10 @@ async def generate_session_completion_with_optional_summary(
 
 
 async def batch_llm_completion(
-    user_prompts: List[str],
+    user_prompts: list[str],
     system_prompt: str,
-    response_model: Type = str,
-) -> List[Any]:
+    response_model: type = str,
+) -> list[Any]:
     """Run a batch of pre-built prompts through the LLM in parallel."""
     return list(
         await asyncio.gather(
@@ -396,7 +395,7 @@ async def batch_llm_completion(
 async def summarize_text(
     text: str,
     system_prompt_path: str = "summarize_search_results.txt",
-    system_prompt: str = None,
+    system_prompt: str | None = None,
 ) -> str:
     """Summarizes text using LLM with the specified prompt."""
     system_prompt = system_prompt if system_prompt else read_query_prompt(system_prompt_path)

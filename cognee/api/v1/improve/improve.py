@@ -1,5 +1,5 @@
+from typing import Any
 from uuid import UUID
-from typing import Union, Optional, List, Type, Any
 
 try:
     from typing import Unpack
@@ -8,17 +8,17 @@ except ImportError:
 
 from typing_extensions import TypedDict
 
-from cognee.shared.logging_utils import get_logger
+from cognee.modules.observability import (
+    COGNEE_DATASET_NAME,
+    COGNEE_IMPROVE_STAGES,
+    COGNEE_SESSION_ID,
+    new_span,
+)
 from cognee.modules.operations import record_operation
 from cognee.modules.pipelines.layers.resolve_authorized_user_datasets import (
     resolve_authorized_user_datasets,
 )
-from cognee.modules.observability import (
-    new_span,
-    COGNEE_DATASET_NAME,
-    COGNEE_SESSION_ID,
-    COGNEE_IMPROVE_STAGES,
-)
+from cognee.shared.logging_utils import get_logger
 
 logger = get_logger("improve")
 
@@ -31,7 +31,7 @@ SESSION_TRACE_NODE_SET = "agent_trace_feedbacks"
 SESSION_LEARNING_NODE_SET = "session_learnings"
 
 
-def get_session_enrichment_node_sets(session_ids: List[str]) -> List[str]:
+def get_session_enrichment_node_sets(session_ids: list[str]) -> list[str]:
     """Return per-session node sets so lifecycle enrichment stays narrowly bounded."""
     return [
         f"{base_name}:{session_id}"
@@ -50,7 +50,7 @@ class ImproveKwargs(TypedDict, total=False):
     extraction_tasks: list
     enrichment_tasks: list
     data: Any
-    node_type: Type
+    node_type: type
     user: object
     vector_db_config: dict
     graph_db_config: dict
@@ -58,11 +58,11 @@ class ImproveKwargs(TypedDict, total=False):
 
 
 async def improve(
-    dataset: Union[str, UUID] = "main_dataset",
+    dataset: str | UUID = "main_dataset",
     *,
     run_in_background: bool = False,
-    node_name: Optional[List[str]] = None,
-    session_ids: Optional[List[str]] = None,
+    node_name: list[str] | None = None,
+    session_ids: list[str] | None = None,
     build_global_context_index: bool = False,
     build_truth_subspace: bool = False,
     **kwargs: Unpack[ImproveKwargs],
@@ -124,8 +124,8 @@ async def improve(
         # Enrich graph only (no session bridging)
         await cognee.improve(dataset="docs")
     """
-    from cognee.shared.utils import send_telemetry
     from cognee import __version__ as cognee_version
+    from cognee.shared.utils import send_telemetry
 
     stages_run = []
 
@@ -191,7 +191,7 @@ async def improve(
             # lock so auto-improve + idle-watcher + SessionEnd don't
             # duplicate work. Multi-session improves skip the lock — the
             # pattern is rare and locking N sessions at once is messy.
-            acquired_lock_for: Optional[str] = None
+            acquired_lock_for: str | None = None
             if session_ids and len(session_ids) == 1:
                 from cognee.infrastructure.locks import (
                     release_improve_lock,
@@ -281,7 +281,9 @@ async def improve(
                             stages_run.append("build_truth_subspace")
                         except Exception as e:
                             logger.warning(
-                                "improve: truth subspace build failed (non-fatal): %s", e
+                                "improve: truth subspace build failed (non-fatal): %s",
+                                e,
+                                exc_info=True,
                             )
 
                 # Stage 3: default enrichment (triplet embeddings)
@@ -344,7 +346,7 @@ async def improve(
 
 
 async def _build_global_context_index(
-    dataset: Union[str, UUID],
+    dataset: str | UUID,
     user,
 ) -> bool:
     from cognee.memify_pipelines.global_context_index import global_context_index_pipeline
@@ -360,13 +362,15 @@ async def _build_global_context_index(
         logger.info("improve: global context index updated")
         return True
     except Exception as e:
-        logger.warning("improve: global context index update failed (non-fatal): %s", e)
+        logger.warning(
+            "improve: global context index update failed (non-fatal): %s", e, exc_info=True
+        )
         return False
 
 
 async def _bridge_sessions(
-    dataset: Union[str, UUID],
-    session_ids: List[str],
+    dataset: str | UUID,
+    session_ids: list[str],
     user,
     feedback_alpha: float,
     run_in_background: bool,
@@ -397,7 +401,7 @@ async def _bridge_sessions(
         )
         logger.info("improve: feedback weights applied from %d session(s)", len(session_ids))
     except Exception as e:
-        logger.warning("improve: feedback weights failed (non-fatal): %s", e)
+        logger.warning("improve: feedback weights failed (non-fatal): %s", e, exc_info=True)
 
     # Stage 2: persist session Q&A into permanent graph
     from cognee.memify_pipelines.persist_sessions_in_knowledge_graph import (
@@ -414,7 +418,7 @@ async def _bridge_sessions(
 
 
 async def _extract_agent_context(
-    session_ids: List[str],
+    session_ids: list[str],
     user,
 ) -> int:
     """Flush pending trace windows into agent-profile lessons before distillation.
@@ -450,13 +454,14 @@ async def _extract_agent_context(
                 "improve: agent-context extraction failed for '%s' (non-fatal): %s",
                 session_id,
                 e,
+                exc_info=True,
             )
     return touched
 
 
 async def _distill_sessions(
-    dataset: Union[str, UUID],
-    session_ids: List[str],
+    dataset: str | UUID,
+    session_ids: list[str],
     user,
 ) -> int:
     """Distill each session's gated learnings into curated lessons in the graph.
@@ -492,13 +497,14 @@ async def _distill_sessions(
                 "improve: session distillation failed for '%s' (non-fatal): %s",
                 session_id,
                 e,
+                exc_info=True,
             )
     return distilled
 
 
 async def _update_user_preferences(
-    dataset: Union[str, UUID],
-    session_ids: List[str],
+    dataset: str | UUID,
+    session_ids: list[str],
     user,
 ):
     """Update the caller's per-dataset preference node and ``prefers`` weights.
@@ -536,13 +542,13 @@ async def _update_user_preferences(
         )
         return result
     except Exception as e:
-        logger.warning("improve: user preference update failed (non-fatal): %s", e)
+        logger.warning("improve: user preference update failed (non-fatal): %s", e, exc_info=True)
         return None
 
 
 async def _persist_session_traces(
-    dataset: Union[str, UUID],
-    session_ids: List[str],
+    dataset: str | UUID,
+    session_ids: list[str],
     user,
     run_in_background: bool,
 ):
@@ -576,4 +582,4 @@ async def _persist_session_traces(
             len(session_ids),
         )
     except Exception as e:
-        logger.warning("improve: trace persistence failed (non-fatal): %s", e)
+        logger.warning("improve: trace persistence failed (non-fatal): %s", e, exc_info=True)

@@ -1,12 +1,15 @@
 import inspect
 from tempfile import SpooledTemporaryFile
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any
 
+from cognee.shared.logging_utils import get_logger
 from cognee.tasks.ingestion.data_item import DataItem
 
+logger = get_logger()
 
-def _normalize_filename(filename: Optional[str], index: int) -> str:
+
+def _normalize_filename(filename: str | None, index: int) -> str:
     if not filename:
         return f"upload_{index}.bin"
     normalized = str(filename).replace("\\", "/").split("/")[-1]
@@ -22,7 +25,7 @@ async def _read_stream_bytes(stream: Any) -> bytes:
         try:
             stream.seek(0)
         except Exception:
-            pass
+            logger.debug("Ignoring exception in _read_stream_bytes", exc_info=True)
 
     data = stream.read()
     if inspect.isawaitable(data):

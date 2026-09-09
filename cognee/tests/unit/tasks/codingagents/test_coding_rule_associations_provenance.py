@@ -35,25 +35,55 @@ def _ctx():
 
 
 @pytest.mark.asyncio
-async def test_add_rule_associations_delegates_edges_and_context_to_storage(monkeypatch):
+async def test_add_rule_associations_uses_stock_upstream_save_path(monkeypatch):
+    """2026-09-09: upstream-verbatim selected (mainline preference over the
+    former local custom_edges delegation). Save path: add_data_points(ctx=)
+    then direct graph add_edges with provenance kwargs, relational ledger
+    upsert when not stamped in-graph, and edge indexing."""
     edge = ("rule-id", "chunk-id", "rule_associated_from", {})
     ctx = _ctx()
     add_data_points = _wire_rule_module(monkeypatch, edge)
+
+    graph_engine = SimpleNamespace(add_edges=AsyncMock())
+    monkeypatch.setattr(rule_module, "get_graph_engine", AsyncMock(return_value=graph_engine))
+    monkeypatch.setattr(
+        rule_module,
+        "graph_provenance_write_kwargs",
+        AsyncMock(return_value={"source_ref_key": None, "pipeline_run_id": None}),
+    )
+    upsert_edges = AsyncMock()
+    monkeypatch.setattr(rule_module, "upsert_edges", upsert_edges)
+    index_graph_edges = AsyncMock()
+    monkeypatch.setattr(rule_module, "index_graph_edges", index_graph_edges)
 
     await rule_module.add_rule_associations("please be clear", "rules", ctx=ctx)
 
     add_data_points.assert_awaited_once()
     await_args = add_data_points.await_args
     assert await_args is not None
-    assert await_args.kwargs["custom_edges"] == [edge]
+    assert "custom_edges" not in await_args.kwargs  # upstream: no delegation kwarg
     assert await_args.kwargs["ctx"] is ctx
     assert await_args.kwargs["data_points"][0].text == "Prefer clarity"
 
+    graph_engine.add_edges.assert_awaited_once_with(
+        edge and [edge], source_ref_key=None, pipeline_run_id=None
+    )
+    upsert_edges.assert_awaited_once_with(
+        [edge],
+        tenant_id=ctx.user.tenant_id,
+        user_id=ctx.user.id,
+        dataset_id=ctx.dataset.id,
+        data_id=ctx.data_item.id,
+        pipeline_run_id=ctx.pipeline_run_id,
+    )
+    index_graph_edges.assert_awaited_once_with([edge])
 
-def test_add_rule_associations_has_no_direct_edge_persistence_path():
+
+def test_add_rule_associations_pins_stock_upstream_persistence_contract():
     source = inspect.getsource(rule_module)
 
-    assert "graph_provenance_write_kwargs" not in source
-    assert "upsert_edges" not in source
-    assert "index_graph_edges" not in source
-    assert ".add_edges(" not in source
+    assert "graph_provenance_write_kwargs" in source
+    assert "upsert_edges" in source
+    assert "index_graph_edges" in source
+    assert ".add_edges(" in source
+    assert "custom_edges" not in source

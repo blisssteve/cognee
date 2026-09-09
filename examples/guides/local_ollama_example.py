@@ -10,8 +10,8 @@ Requires `ollama serve` running and the following models pulled locally:
 - `ollama pull nomic-embed-text`
 """
 
-import os
 import asyncio
+import os
 import tempfile
 from pathlib import Path
 
@@ -35,6 +35,7 @@ os.environ["HUGGINGFACE_TOKENIZER"] = "nomic-ai/nomic-embed-text-v1.5"
 
 import cognee  # noqa: E402
 from cognee.context_global_variables import graph_db_config, vector_db_config  # noqa: E402
+from cognee.infrastructure.databases.graph.config import get_graph_config  # noqa: E402
 from cognee.infrastructure.databases.graph.get_graph_engine import (  # noqa: E402
     _create_graph_engine,
 )
@@ -42,17 +43,16 @@ from cognee.infrastructure.databases.relational import get_relational_config  # 
 from cognee.infrastructure.databases.relational.create_relational_engine import (  # noqa: E402
     create_relational_engine,
 )
+from cognee.infrastructure.databases.vector.config import get_vectordb_config  # noqa: E402
 from cognee.infrastructure.databases.vector.create_vector_engine import (  # noqa: E402
     _create_vector_engine,
 )
-from cognee.infrastructure.databases.vector.config import get_vectordb_config  # noqa: E402
-from cognee.infrastructure.databases.graph.config import get_graph_config  # noqa: E402
-from cognee.modules.search.types import SearchType  # noqa: E402
 from cognee.infrastructure.llm.config import get_llm_config  # noqa: E402
+from cognee.modules.search.types import SearchType  # noqa: E402
 
 # Force local embedded stack configuration
-getattr(_create_graph_engine, "cache_clear")()
-getattr(_create_vector_engine, "cache_clear")()
+_create_graph_engine.cache_clear()
+_create_vector_engine.cache_clear()
 create_relational_engine.cache_clear()
 graph_db_config.set(None)
 vector_db_config.set(None)
