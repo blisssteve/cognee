@@ -65,7 +65,22 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     done; \
     uv sync "$@" --extra fastembed --extra debug --extra aws --extra api --extra postgres --extra neo4j --extra llama-index --extra dlt --extra ollama --extra mistral --extra groq --extra anthropic --frozen --no-dev --no-editable
 
-# Apply local compatibility fixes to the separately released FalkorDB adapter.
+# FalkorDB community adapter 0.4.0: adopt upstream, but install --no-deps.
+# 0.4.0's metadata pins cognee==1.4.2 (circular for this self-hosted source
+# build) and litellm==1.89.2; all real deps (falkordb/starlette/instructor/
+# litellm) already ship in the image. 0.4.0 natively accepts the provenance
+# kwargs (source_ref_key/pipeline_run_id) patch_adapter.py block 5 widened.
+# If PyPI later publishes a fixed-metadata release, prefer it and drop this.
+# ORDER MATTERS: patch_adapter.py must run AFTER this so our still-needed local
+# adapter fixes (has_edges duplicate-row guard, stream_graph_data COGX export,
+# get_id_filtered_graph_data) are applied on top of 0.4.0 — 0.4.0 does NOT
+# carry them, and its has_edges still has the row-index bug (crash class 005).
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+RUN uv pip install --python /app/.venv/bin/python --no-deps \
+      "cognee-community-hybrid-adapter-falkor==0.4.0"
+
+# Apply local compatibility fixes to the separately released FalkorDB adapter
+# (now on top of 0.4.0; blocks 0.4.0 already carries degrade to no-ops).
 # Keep this after the final exact uv sync so a later sync cannot overwrite it.
 COPY ./patches/patch_adapter.py /tmp/patch_adapter.py
 RUN /app/.venv/bin/python /tmp/patch_adapter.py && rm /tmp/patch_adapter.py
