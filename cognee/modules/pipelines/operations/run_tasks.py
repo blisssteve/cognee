@@ -28,7 +28,7 @@ from cognee.modules.pipelines.utils import generate_pipeline_id
 from cognee.modules.users.methods import get_default_user
 from cognee.modules.users.models import User
 from cognee.shared.logging_utils import get_logger
-from cognee.tasks.ingestion import resolve_data_directories
+from cognee.tasks.ingestion.resolve_data_directories import resolve_data_directories
 
 from ..tasks.task import Task
 from .run_tasks_data_item import run_tasks_data_item
