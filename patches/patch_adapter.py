@@ -329,15 +329,21 @@ stream_graph_method = '''\
         """Bounded, keyset-paged retrieval of the whole graph for export.
 
         get_graph_data() issues a single MATCH over every edge and times out
-        on large graphs. This pages nodes by internal-id keyset and, within
-        each node window, pages that window's outgoing edges by relationship
-        internal id — so every query is small, read-only, and LIMIT-bounded.
+        on large graphs. This pages nodes by internal-id keyset and, for each
+        node row in the window, pages that node's outgoing edges by
+        relationship internal id — so every query is small, read-only, and
+        LIMIT-bounded.
 
-        - One node batch per window, then zero or more edge-only batches for
-          the same window. Edges are keyed on ID(r), so a high-degree source
-          is paged across edge batches without ever being bisected mid-fan-out.
+        - One node batch per window, then per source node in that window,
+          zero or more edge-only batches. Edges are anchored on the exact
+          source `ID(n) = $source_id` (proven 7-13ms live, index-backed) —
+          never a `low < ID(n) <= high` source range, which FalkorDB
+          rescans the whole edge table to evaluate (proven 625k-edge
+          timeout). A 1000-ID UNWIND anchor also times out live; only the
+          single-ID anchor is bounded.
         - Every node once; every directed edge once (anchored on its source
-          node's window).
+          node). Edges are keyed on ID(r), so a high-degree source pages
+          across edge batches without loss.
         - The cursor is the last row's id, never an aggregate (MAX/count
           re-scan the whole graph and can hit the deadline).
         - No offset-based pagination: O(n^2) at large offsets.
@@ -349,11 +355,11 @@ stream_graph_method = '''\
         COGX exports against a quiescent graph when the archive is a durable
         backup.
         """
-        # Node windows stay small so the source-range predicate remains cheap;
-        # relationship pages are larger to avoid paying one Falkor query per
-        # 1,000 average-degree edges. Keep the latter independently tunable for
-        # unusually dense deployments without changing the public interface.
-        edge_batch_size = max(1, int(os.environ.get("COGX_EDGE_BATCH_SIZE", "10000")))
+        # Edge pages bound the properties payload per query (1000 rows keeps
+        # the RO_QUERY response small); a high-degree source simply spans more
+        # pages. Independently tunable for unusually dense deployments without
+        # changing the public interface.
+        edge_batch_size = max(1, int(os.environ.get("COGX_EDGE_BATCH_SIZE", "1000")))
         low = -1
         while True:
             node_result = await self._ro_query(
@@ -373,36 +379,43 @@ stream_graph_method = '''\
             high = node_rows[-1][0]
             yield nodes, []
 
-            edge_water = -1
-            while True:
-                edge_result = await self._ro_query(
-                    "MATCH (n)-[r]->(m) "
-                    "WHERE ID(n) > $low AND ID(n) <= $high AND ID(r) > $edge_water "
-                    "RETURN ID(r), ID(n), ID(m), TYPE(r), properties(r), n.id, m.id "
-                    "ORDER BY ID(r) LIMIT $edge_batch",
-                    {
-                        "low": low,
-                        "high": high,
-                        "edge_water": edge_water,
-                        "edge_batch": edge_batch_size,
-                    },
-                )
-                edge_rows = (
-                    edge_result.result_set if (edge_result and edge_result.result_set) else []
-                )
-                if not edge_rows:
-                    break
-                edges = []
-                for row in edge_rows:
-                    props = row[4] if isinstance(row[4], dict) else {}
-                    # The current endpoint node ids are authoritative. Edge
-                    # provenance fields can retain pre-migration ids after a
-                    # node re-key and must not create dangling COGX facts.
-                    source_id = str(row[5] or props.get("source_node_id") or f"internal_{row[1]}")
-                    target_id = str(row[6] or props.get("target_node_id") or f"internal_{row[2]}")
-                    edges.append((source_id, target_id, row[3], props))
-                yield [], edges
-                edge_water = edge_rows[-1][0]
+            for row in node_rows:
+                source_id = row[0]
+                edge_water = -1
+                while True:
+                    edge_result = await self._ro_query(
+                        "MATCH (n)-[r]->(m) "
+                        "WHERE ID(n) = $source_id AND ID(r) > $edge_water "
+                        "RETURN ID(r), ID(n), ID(m), TYPE(r), properties(r), n.id, m.id "
+                        "ORDER BY ID(r) LIMIT $edge_batch",
+                        {
+                            "source_id": source_id,
+                            "edge_water": edge_water,
+                            "edge_batch": edge_batch_size,
+                        },
+                    )
+                    edge_rows = (
+                        edge_result.result_set
+                        if (edge_result and edge_result.result_set)
+                        else []
+                    )
+                    if not edge_rows:
+                        break
+                    edges = []
+                    for erow in edge_rows:
+                        props = erow[4] if isinstance(erow[4], dict) else {}
+                        # The current endpoint node ids are authoritative. Edge
+                        # provenance fields can retain pre-migration ids after a
+                        # node re-key and must not create dangling COGX facts.
+                        source = str(
+                            erow[5] or props.get("source_node_id") or f"internal_{erow[1]}"
+                        )
+                        target = str(
+                            erow[6] or props.get("target_node_id") or f"internal_{erow[2]}"
+                        )
+                        edges.append((source, target, erow[3], props))
+                    yield [], edges
+                    edge_water = edge_rows[-1][0]
             low = high
 
 '''
@@ -485,16 +498,24 @@ def assert_bounded_streaming_retrieval(source: str) -> None:
         "WHERE ID(n) > $low",
         "ORDER BY ID(n)",
         "LIMIT $node_batch",
-        "ID(n) > $low AND ID(n) <= $high AND ID(r) > $edge_water",
+        "WHERE ID(n) = $source_id AND ID(r) > $edge_water",
         "ORDER BY ID(r)",
         "LIMIT $edge_batch",
         "properties(r), n.id, m.id",
-        'row[5] or props.get("source_node_id")',
-        'row[6] or props.get("target_node_id")',
+        'erow[5] or props.get("source_node_id")',
+        'erow[6] or props.get("target_node_id")',
         "COGX_EDGE_BATCH_SIZE",
         "self._ro_query(",
     )
-    forbidden_fragments = ("SKIP", "get_graph_data(", "MAX(", "count(", "self.query(")
+    forbidden_fragments = (
+        "SKIP",
+        "get_graph_data(",
+        "MAX(",
+        "count(",
+        "self.query(",
+        "ID(n) > $low AND ID(n) <= $high",
+        "UNWIND",
+    )
     missing = [f for f in required_fragments if f not in method_source]
     found_bad = [f for f in forbidden_fragments if f in code_without_docstring]
     if missing or found_bad:
