@@ -961,6 +961,15 @@ async def main():
         "COGNEE_API_TOKEN. An explicit argument wins over both.",
     )
 
+    parser.add_argument(
+        "--api-auth-scheme",
+        choices=["bearer", "x-api-key"],
+        default=os.getenv("COGNEE_API_AUTH_SCHEME"),
+        help="Authentication scheme for API mode: 'bearer' (default, sends Authorization: Bearer <token>) "
+        "or 'x-api-key' (sends X-Api-Key: <token>, required for self-hosted API keys). "
+        "Can also be set via the COGNEE_API_AUTH_SCHEME env var.",
+    )
+
     # Cognee Cloud connection options
     parser.add_argument(
         "--serve-url",
@@ -980,7 +989,11 @@ async def main():
 
     # Initialize the global CogneeClient. resolve_api_token applies the
     # documented env fallback chain (CLI > COGNEE_API_KEY > COGNEE_API_TOKEN).
-    cognee_client = CogneeClient(api_url=args.api_url, api_token=resolve_api_token(args.api_token))
+    cognee_client = CogneeClient(
+        api_url=args.api_url,
+        api_token=resolve_api_token(args.api_token),
+        api_auth_scheme=args.api_auth_scheme,
+    )
 
     host = args.host
     port = int(args.port)

@@ -16,6 +16,7 @@ import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from uuid import UUID
 
 import httpx
@@ -79,12 +80,22 @@ class CogneeClient:
         If None, uses direct cognee function calls.
     api_token : str, optional
         Authentication token for the API (optional, required if API has authentication enabled).
+    api_auth_scheme : str, optional
+        Authentication scheme: "bearer" (default for non-tenant URLs) or "x-api-key"
+        (required for self-hosted API keys). Can also be set via COGNEE_API_AUTH_SCHEME env var.
     """
 
-    def __init__(self, api_url: str | None = None, api_token: str | None = None):
+    def __init__(
+        self,
+        api_url: str | None = None,
+        api_token: str | None = None,
+        api_auth_scheme: str | None = None,
+    ):
         self.api_url = api_url.rstrip("/") if api_url else None
         self.api_token = api_token
         self.default_dataset_id = (os.getenv("COGNEE_DATASET_ID") or "").strip() or None
+        resolved_scheme = api_auth_scheme or os.environ.get("COGNEE_API_AUTH_SCHEME")
+        self.api_auth_scheme = resolved_scheme.lower().strip() if resolved_scheme else None
         self.use_api = bool(api_url)
 
         # Extract tenant ID from tenant URL pattern: tenant-<uuid>.*.cognee.ai
@@ -117,20 +128,27 @@ class CogneeClient:
     def _get_headers(self, include_content_type: bool = True) -> dict[str, str]:
         """Get headers for API requests.
 
-        Uses X-Api-Key + X-Tenant-Id for tenant APIs (cloud),
-        falls back to Bearer token for local/self-hosted backends.
+        Uses X-Api-Key (+ optional X-Tenant-Id) when api_auth_scheme is "x-api-key"
+        or for tenant APIs (cloud). Otherwise it uses Authorization: Bearer,
+        matching the upstream default for local/self-hosted backends.
         """
         headers: dict[str, str] = {}
         if include_content_type:
             headers["Content-Type"] = "application/json"
         if self.api_token:
-            if self.tenant_id:
+            # Cloud tenant URLs and the Docker-internal ``cognee`` service use
+            # API keys by default. Public/local HTTP clients retain upstream's
+            # Bearer default, and an explicit scheme always wins.
+            docker_api_host = bool(self.api_url and urlparse(self.api_url).hostname == "cognee")
+            implicit_api_key = self.api_auth_scheme is None and (
+                bool(self.tenant_id) or (docker_api_host and "." not in self.api_token)
+            )
+            if self.api_auth_scheme == "x-api-key" or implicit_api_key:
                 headers["X-Api-Key"] = self.api_token
-                headers["X-Tenant-Id"] = self.tenant_id
-            elif "." in self.api_token:
-                headers["Authorization"] = f"Bearer {self.api_token}"
+                if self.tenant_id:
+                    headers["X-Tenant-Id"] = self.tenant_id
             else:
-                headers["X-Api-Key"] = self.api_token
+                headers["Authorization"] = f"Bearer {self.api_token}"
         return headers
 
     def _use_default_dataset_id(self, dataset_name: str | None) -> bool:
