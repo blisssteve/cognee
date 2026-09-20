@@ -130,3 +130,122 @@ async def test_acreate_structured_output_str_response_injects_ollama_num_ctx():
     assert "extra_body" in kwargs
     assert kwargs["extra_body"] == {"num_ctx": 4096}
     assert result == "plain string response"
+
+
+class _DummyFile:
+    def read(self):
+        return b"fake-data"
+
+
+@asynccontextmanager
+async def _mock_open_data_file(*args, **kwargs):
+    yield _DummyFile()
+
+
+@pytest.mark.asyncio
+async def test_create_transcript_awaits_async_client():
+    adapter = OllamaAPIAdapter(
+        endpoint="http://localhost:11434/v1",
+        api_key="ollama",
+        model="llama3",
+        name="ollama",
+        max_completion_tokens=128,
+        transcription_model="custom-whisper",
+    )
+
+    sentinel_transcript = Mock()
+    sentinel_transcript.text = "transcribed audio text"
+    adapter.client = Mock()
+    adapter.client.audio = Mock()
+    adapter.client.audio.transcriptions = Mock()
+    adapter.client.audio.transcriptions.create = AsyncMock(return_value=sentinel_transcript)
+
+    with patch(f"{_MODULE}.open_data_file", _mock_open_data_file):
+        result = await adapter.create_transcript("audio.mp3")
+
+    adapter.client.audio.transcriptions.create.assert_awaited_once()
+    _, kwargs = adapter.client.audio.transcriptions.create.call_args
+    assert kwargs["model"] == "custom-whisper"
+    assert kwargs["language"] == "en"
+    assert result.text == "transcribed audio text"
+
+
+@pytest.mark.asyncio
+async def test_transcribe_image_routes_to_dedicated_vision_when_configured():
+    adapter = OllamaAPIAdapter(
+        endpoint="http://localhost:11434/v1",
+        api_key="ollama",
+        model="llama3",
+        name="ollama",
+        max_completion_tokens=128,
+        vision_model="custom-vision-model",
+        vision_endpoint="https://vision.example.com",
+        vision_api_key="secret-vision-key",
+    )
+
+    assert adapter.has_dedicated_vision is True
+
+    fake_response = Mock()
+    fake_response.choices = [Mock()]
+    fake_response.choices[0].message = Mock()
+    fake_response.choices[0].message.content = "image description via litellm"
+
+    mock_acompletion = AsyncMock(return_value=fake_response)
+    adapter.client = Mock()
+    adapter.client.chat = Mock()
+    adapter.client.chat.completions = Mock()
+    adapter.client.chat.completions.create = AsyncMock()
+
+    with (
+        patch(f"{_MODULE}.open_data_file", _mock_open_data_file),
+        patch(f"{_MODULE}.llm_rate_limiter_context_manager", _null_rate_limiter),
+        patch(f"{_MODULE}.litellm.acompletion", mock_acompletion),
+    ):
+        result = await adapter.transcribe_image("test.jpg")
+
+    mock_acompletion.assert_awaited_once()
+    _, kwargs = mock_acompletion.call_args
+    assert kwargs["model"] == "custom-vision-model"
+    assert kwargs["api_base"] == "https://vision.example.com"
+    assert kwargs["api_key"] == "secret-vision-key"
+    assert result == "image description via litellm"
+    adapter.client.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_transcribe_image_uses_standard_image_transcribe_model_by_default():
+    adapter = OllamaAPIAdapter(
+        endpoint="http://localhost:11434/v1",
+        api_key="ollama",
+        model="llama3",
+        name="ollama",
+        max_completion_tokens=128,
+        image_transcribe_model="ollama/llava:7b",
+    )
+
+    assert adapter.has_dedicated_vision is False
+    assert adapter.image_transcribe_model == "llava:7b"
+
+    fake_response = Mock()
+    fake_response.choices = [Mock()]
+    fake_response.choices[0].message = Mock()
+    fake_response.choices[0].message.content = "image description via standard client"
+
+    adapter.client = Mock()
+    adapter.client.chat = Mock()
+    adapter.client.chat.completions = Mock()
+    adapter.client.chat.completions.create = AsyncMock(return_value=fake_response)
+
+    mock_acompletion = AsyncMock()
+
+    with (
+        patch(f"{_MODULE}.open_data_file", _mock_open_data_file),
+        patch(f"{_MODULE}.litellm.acompletion", mock_acompletion),
+    ):
+        result = await adapter.transcribe_image("test.jpg")
+
+    adapter.client.chat.completions.create.assert_awaited_once()
+    _, kwargs = adapter.client.chat.completions.create.call_args
+    assert kwargs["model"] == "llava:7b"
+    assert result == "image description via standard client"
+    mock_acompletion.assert_not_called()

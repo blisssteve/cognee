@@ -24,11 +24,13 @@ remember_module = importlib.import_module("cognee.api.v1.remember.remember")
 @pytest.fixture(autouse=True)
 def _no_db_setup(monkeypatch):
     """remember() initializes the database before doing anything else."""
+    from unittest.mock import AsyncMock
 
     async def _noop_setup():
         return None
 
     monkeypatch.setattr("cognee.modules.engine.operations.setup.setup", _noop_setup)
+    monkeypatch.setattr("cognee.modules.migrations.startup.run_migrations_and_block", AsyncMock())
 
 
 @pytest.mark.asyncio

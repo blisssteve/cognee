@@ -14,12 +14,12 @@ from typing import Any
 
 import instructor
 import litellm
-from openai import OpenAI
+from openai import AsyncOpenAI
 from pydantic import BaseModel
 from tenacity import (
     before_sleep_log,
     retry,
-    stop_after_delay,
+    stop_after_attempt,
     wait_exponential_jitter,
 )
 
@@ -82,6 +82,8 @@ class OllamaAPIAdapter(LLMInterface):
         vision_endpoint: str | None = None,
         vision_api_key: str | None = None,
         ollama_num_ctx: int | None = None,
+        transcription_model: str | None = None,
+        image_transcribe_model: str | None = None,
     ) -> None:
         self.name = name
         self.model = model.removeprefix("ollama/") if model.startswith("ollama/") else model
@@ -89,23 +91,42 @@ class OllamaAPIAdapter(LLMInterface):
         self.endpoint = endpoint
         self.max_completion_tokens = max_completion_tokens
         self.llm_args: dict[str, Any] = llm_args or {}
+        # Dedicated vision indicator must be captured BEFORE defaulting vision_* fields
+        # to ensure standard path honors image_transcribe_model unless explicitly overridden.
+        self.has_dedicated_vision = bool(vision_model)
         self.vision_model = vision_model if vision_model else model
         self.vision_endpoint = vision_endpoint if vision_endpoint else endpoint
         self.vision_api_key = vision_api_key if vision_api_key else api_key
         self.ollama_num_ctx = ollama_num_ctx
-
-        self.instructor_mode = instructor_mode if instructor_mode else self.default_instructor_mode
-
-        self.client = OpenAI(base_url=self.endpoint, api_key=self.api_key)
+        # Audio goes to the OpenAI-compatible /audio/transcriptions route, which
+        # never accepts a chat model, so an unset value keeps the historical
+        # whisper-1 rather than falling back to the chat model.
+        self.transcription_model = (
+            transcription_model.removeprefix("ollama/") if transcription_model else "whisper-1"
+        )
+        # Ollama ships vision as separate models (llava, llama3.2-vision), so the
+        # chat model is routinely text-only; IMAGE_TRANSCRIBE_MODEL points images
+        # at a multimodal one without changing the text model.
+        image_transcribe = image_transcribe_model or model
+        self.image_transcribe_model = (
+            image_transcribe.removeprefix("ollama/")
+            if image_transcribe.startswith("ollama/")
+            else image_transcribe
+        )
+        self.instructor_mode = instructor_mode or self.default_instructor_mode
+        self.client = AsyncOpenAI(
+            base_url=self.endpoint,
+            api_key=self.api_key,
+        )
         self.aclient = instructor.from_openai(
             self.client,
             mode=instructor.Mode(self.instructor_mode),
         )
 
-    @observe(as_type="generation")
+    @observe
     @retry(
         stop=llm_retry_stop_condition,
-        wait=wait_exponential_jitter(8, 128),
+        wait=wait_exponential_jitter(2, 128),
         retry=llm_retry_condition,
         before_sleep=before_sleep_log(logger, logging.WARNING),
         reraise=True,
@@ -144,19 +165,20 @@ class OllamaAPIAdapter(LLMInterface):
         # parse failures and retry storms on local llama.cpp-compatible servers.
         if response_model is str:
             async with llm_rate_limiter_context_manager():
-                response = self.client.chat.completions.create(
+                response = await self.client.chat.completions.create(
                     model=self.model,
                     messages=[
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": text_input},
                     ],
+                    max_completion_tokens=self.max_completion_tokens,
                     **merged_kwargs,
                 )
-            return response.choices[0].message.content or ""
+                return response.choices[0].message.content
 
         try:
             async with llm_rate_limiter_context_manager():
-                response = self.aclient.chat.completions.create(
+                response = await self.aclient.chat.completions.create(
                     model=self.model,
                     messages=[
                         {
@@ -165,9 +187,10 @@ class OllamaAPIAdapter(LLMInterface):
                         },
                         {
                             "role": "user",
-                            "content": f"{text_input}",
+                            "content": text_input,
                         },
                     ],
+                    max_completion_tokens=self.max_completion_tokens,
                     max_retries=2,
                     response_model=response_model,
                     **merged_kwargs,
@@ -181,7 +204,7 @@ class OllamaAPIAdapter(LLMInterface):
 
     @observe(as_type="transcription")
     @retry(
-        stop=stop_after_delay(128),
+        stop=stop_after_attempt(3),
         wait=wait_exponential_jitter(8, 128),
         retry=llm_retry_condition,
         before_sleep=before_sleep_log(logger, logging.WARNING),
@@ -207,10 +230,11 @@ class OllamaAPIAdapter(LLMInterface):
         """
 
         async with open_data_file(input, mode="rb") as audio_file:
-            transcription = self.client.audio.transcriptions.create(
-                model="whisper-1",  # Ensure the correct model for transcription
+            transcription = await self.client.audio.transcriptions.create(
+                model=self.transcription_model,
                 file=audio_file,
                 language="en",
+                **kwargs,
             )
 
         # Ensure the response contains a valid transcript
@@ -220,7 +244,7 @@ class OllamaAPIAdapter(LLMInterface):
         return TranscriptionReturnType(transcription.text, transcription)
 
     @retry(
-        stop=stop_after_delay(128),
+        stop=stop_after_attempt(3),
         wait=wait_exponential_jitter(2, 128),
         retry=llm_retry_condition,
         before_sleep=before_sleep_log(logger, logging.WARNING),
@@ -232,13 +256,15 @@ class OllamaAPIAdapter(LLMInterface):
         prompt: str | None = None,
         max_completion_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        **kwargs: Any,
     ) -> str:
         """
         Transcribe content from an image using base64 encoding.
 
-        When a separate vision model is configured (e.g. on OpenRouter), this method
-        routes through litellm to the external vision API instead of local Ollama.
-        Falls back to local Ollama if no separate vision model is set.
+        When a separate vision model is explicitly configured, this method
+        routes through litellm to the external vision API with rate limiting.
+        Otherwise, it uses the standard Ollama chat completions endpoint
+        honoring image_transcribe_model.
 
         Parameters:
         -----------
@@ -257,29 +283,37 @@ class OllamaAPIAdapter(LLMInterface):
         async with open_data_file(input, mode="rb") as image_file:
             encoded_image = base64.b64encode(image_file.read()).decode("utf-8")
 
-        async with llm_rate_limiter_context_manager():
-            response = await litellm.acompletion(
-                model=self.vision_model,
-                messages=[
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt or "What's in this image?"},
                     {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": prompt or "What's in this image?",
-                            },
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:image/jpeg;base64,{encoded_image}"},
-                            },
-                        ],
-                    }
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{encoded_image}"},
+                    },
                 ],
-                api_key=self.vision_api_key,
-                api_base=self.vision_endpoint,
+            }
+        ]
+
+        if self.has_dedicated_vision:
+            async with llm_rate_limiter_context_manager():
+                response = await litellm.acompletion(
+                    model=self.vision_model,
+                    messages=messages,
+                    api_key=self.vision_api_key,
+                    api_base=self.vision_endpoint,
+                    max_completion_tokens=max_completion_tokens or 300,
+                    reasoning_effort=reasoning_effort,
+                    drop_params=True,
+                    **kwargs,
+                )
+        else:
+            response = await self.client.chat.completions.create(
+                model=self.image_transcribe_model,
+                messages=messages,
                 max_completion_tokens=max_completion_tokens or 300,
-                reasoning_effort=reasoning_effort,
-                drop_params=True,
+                **kwargs,
             )
 
         # Ensure response is valid before accessing .choices[0].message.content

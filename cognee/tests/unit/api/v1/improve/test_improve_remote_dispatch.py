@@ -7,8 +7,10 @@ import pytest
 
 @pytest.mark.asyncio
 async def test_improve_forwards_explicit_remote_controls(monkeypatch):
+    import sys
     from cognee.api.v1.improve.improve import improve
-    from cognee.api.v1.serve import state
+
+    improve_module = sys.modules["cognee.api.v1.improve.improve"]
 
     captured = {}
 
@@ -18,7 +20,7 @@ async def test_improve_forwards_explicit_remote_controls(monkeypatch):
             captured.update(kwargs)
             return {"status": "running"}
 
-    monkeypatch.setattr(state, "get_remote_client", lambda: FakeRemote())
+    monkeypatch.setattr(improve_module, "get_remote_client", lambda: FakeRemote())
     dataset_id = uuid4()
 
     result = await improve(
@@ -30,7 +32,7 @@ async def test_improve_forwards_explicit_remote_controls(monkeypatch):
         build_truth_subspace=True,
     )
 
-    assert result == {"status": "running"}
+    assert result.memify_run == {"status": "running"}
     assert captured == {
         "dataset": dataset_id,
         "run_in_background": True,

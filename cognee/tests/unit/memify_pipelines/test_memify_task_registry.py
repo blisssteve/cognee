@@ -35,7 +35,7 @@ def test_task_instances_pass_through_unchanged():
         return data
 
     task = Task(custom_task)
-    resolved = resolve_memify_tasks([task, "apply_frequency_weights"])
+    resolved = resolve_memify_tasks([task, "apply_feedback_weights"])
 
     assert resolved is not None
     assert resolved[0] is task
@@ -109,19 +109,29 @@ async def test_memify_omitted_tasks_uses_defaults_without_iterating_none():
         captured_tasks.extend(kwargs.get("tasks", []))
         return {}
 
-    with patch("cognee.modules.memify.memify.setup", new_callable=AsyncMock), patch(
-        "cognee.modules.memify.memify.resolve_authorized_user_datasets",
-        new_callable=AsyncMock,
-        return_value=(MagicMock(name="user"), [MagicMock(name="dataset")]),
-    ), patch(
-        "cognee.modules.memify.memify.get_pipeline_executor",
-        return_value=fake_pipeline_executor,
-    ), patch(
-        "cognee.modules.memify.memify.get_default_memify_extraction_tasks",
-        return_value=[extraction_default],
-    ), patch(
-        "cognee.modules.memify.memify.get_default_memify_enrichment_tasks",
-        return_value=[enrichment_default],
+    with (
+        patch("cognee.modules.memify.memify.setup", new_callable=AsyncMock),
+        patch(
+            "cognee.modules.migrations.startup.run_migrations_and_block",
+            new_callable=AsyncMock,
+        ),
+        patch(
+            "cognee.modules.memify.memify.resolve_authorized_user_datasets",
+            new_callable=AsyncMock,
+            return_value=(MagicMock(name="user"), [MagicMock(name="dataset")]),
+        ),
+        patch(
+            "cognee.modules.memify.memify.get_pipeline_executor",
+            return_value=fake_pipeline_executor,
+        ),
+        patch(
+            "cognee.modules.memify.memify.get_default_memify_extraction_tasks",
+            return_value=[extraction_default],
+        ),
+        patch(
+            "cognee.modules.memify.memify.get_default_memify_enrichment_tasks",
+            return_value=[enrichment_default],
+        ),
     ):
         # Must not raise TypeError: 'NoneType' object is not iterable
         await memify(data="sample data")
@@ -132,3 +142,9 @@ async def test_memify_omitted_tasks_uses_defaults_without_iterating_none():
     assert enrichment_default in captured_tasks, (
         "default enrichment task must reach the pipeline"
     )
+
+def test_frequency_weights_task_is_not_selectable():
+    """Frequency weights were deleted; the registry must not advertise or resolve them."""
+    assert "apply_frequency_weights" not in supported_memify_task_names()
+    with pytest.raises(CogneeValidationError, match="Unknown memify task name"):
+        resolve_memify_tasks(["apply_frequency_weights"])

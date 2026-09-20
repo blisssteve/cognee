@@ -2,6 +2,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from cognee.modules.retrieval.utils.completion import SessionPrompt
+
 
 class TestGenerateCompletion:
     @pytest.mark.asyncio
@@ -75,7 +77,8 @@ class TestGenerateCompletion:
 
     @pytest.mark.asyncio
     async def test_generate_completion_with_conversation_history(self):
-        """Test generate_completion includes conversation_history in system_prompt."""
+        """History goes before the rendered template in the user prompt; the system prompt
+        stays the bare template."""
         mock_llm_response = "Generated answer"
 
         with (
@@ -100,24 +103,25 @@ class TestGenerateCompletion:
                 context="AI is artificial intelligence",
                 user_prompt_path="user_prompt.txt",
                 system_prompt_path="system_prompt.txt",
-                conversation_history="Previous conversation:\nQ: What is ML?\nA: ML is machine learning",
+                session=SessionPrompt(
+                    history="QUESTION: hello\nANSWER: world"
+                ),
             )
 
             assert result == mock_llm_response
-            expected_system_prompt = (
-                "Previous conversation:\nQ: What is ML?\nA: ML is machine learning"
-                + "\nTASK:"
-                + "System prompt from file"
-            )
             mock_llm.assert_awaited_once_with(
-                text_input="User prompt text",
-                system_prompt=expected_system_prompt,
+                text_input=(
+                    "QUESTION: hello\nANSWER: world"
+                    "\n\nUser prompt text"
+                ),
+                system_prompt="System prompt from file",
                 response_model=str,
             )
 
     @pytest.mark.asyncio
-    async def test_generate_completion_with_conversation_history_and_custom_system_prompt(self):
-        """Test generate_completion includes conversation_history with custom system_prompt."""
+    async def test_generate_completion_with_history_guidance_and_custom_system_prompt(self):
+        """User prompt order is history, rendered template, guidance; a custom system
+        prompt is sent as is."""
         mock_llm_response = "Generated answer"
 
         with (
@@ -139,18 +143,20 @@ class TestGenerateCompletion:
                 user_prompt_path="user_prompt.txt",
                 system_prompt_path="system_prompt.txt",
                 system_prompt="Custom system prompt",
-                conversation_history="Previous conversation:\nQ: What is ML?\nA: ML is machine learning",
+                session=SessionPrompt(
+                    history="QUESTION: hello\nANSWER: world",
+                    guidance="## Active session guidance\n### Rules\n- Be brief.",
+                ),
             )
 
             assert result == mock_llm_response
-            expected_system_prompt = (
-                "Previous conversation:\nQ: What is ML?\nA: ML is machine learning"
-                + "\nTASK:"
-                + "Custom system prompt"
-            )
             mock_llm.assert_awaited_once_with(
-                text_input="User prompt text",
-                system_prompt=expected_system_prompt,
+                text_input=(
+                    "QUESTION: hello\nANSWER: world"
+                    "\n\nUser prompt text"
+                    "\n\n## Active session guidance\n### Rules\n- Be brief."
+                ),
+                system_prompt="Custom system prompt",
                 response_model=str,
             )
 
@@ -225,6 +231,64 @@ class TestGenerateCompletion:
                 "user_prompt.txt",
                 {"question": "What is AI?", "context": "AI is artificial intelligence"},
             )
+
+    @pytest.mark.asyncio
+    async def test_generate_completion_empty_retrieval_shortcircuits_without_history(self):
+        """Empty retrieval context without history returns EMPTY_CONTEXT_COMPLETION without calling LLM."""
+        from cognee.modules.retrieval.utils.completion import EMPTY_CONTEXT_COMPLETION
+
+        with patch(
+            "cognee.modules.retrieval.utils.completion.LLMGateway.acreate_structured_output",
+            new_callable=AsyncMock,
+        ) as mock_llm:
+            from cognee.modules.retrieval.utils.completion import generate_completion
+
+            result = await generate_completion(
+                query="What is AI?",
+                context="   ",
+                user_prompt_path="user_prompt.txt",
+                system_prompt_path="system_prompt.txt",
+                session=None,
+            )
+
+            assert result == EMPTY_CONTEXT_COMPLETION
+            mock_llm.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_generate_completion_empty_retrieval_proceeds_with_history_bearing_session(self):
+        """Empty retrieval context with history-bearing session lifts the guard and calls LLM."""
+        mock_llm_response = "Answer grounded in history"
+
+        with (
+            patch(
+                "cognee.modules.retrieval.utils.completion.render_prompt",
+                return_value="User prompt text",
+            ),
+            patch(
+                "cognee.modules.retrieval.utils.completion.read_query_prompt",
+                return_value="System prompt",
+            ),
+            patch(
+                "cognee.modules.retrieval.utils.completion.LLMGateway.acreate_structured_output",
+                new_callable=AsyncMock,
+                return_value=mock_llm_response,
+            ) as mock_llm,
+        ):
+            from cognee.modules.retrieval.utils.completion import generate_completion
+
+            session = SessionPrompt(
+                history="QUESTION: hello\nANSWER: world",
+            )
+            result = await generate_completion(
+                query="Follow-up question?",
+                context="",
+                user_prompt_path="user_prompt.txt",
+                system_prompt_path="system_prompt.txt",
+                session=session,
+            )
+
+            assert result == mock_llm_response
+            mock_llm.assert_awaited_once()
 
 
 class TestSummarizeText:
@@ -375,7 +439,7 @@ class TestGenerateSessionCompletionWithOptionalSummary:
             ) = await generate_session_completion_with_optional_summary(
                 query="Q?",
                 context="ctx",
-                conversation_history="",
+                session=SessionPrompt(),
                 user_prompt_path="user.txt",
                 system_prompt_path="sys.txt",
                 summarize_context=False,
@@ -420,7 +484,7 @@ class TestGenerateSessionCompletionWithOptionalSummary:
             ) = await generate_session_completion_with_optional_summary(
                 query="Q?",
                 context="long context",
-                conversation_history="",
+                session=SessionPrompt(),
                 user_prompt_path="user.txt",
                 system_prompt_path="sys.txt",
                 summarize_context=True,

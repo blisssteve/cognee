@@ -38,7 +38,8 @@ async def test_remember_router_forwards_self_improvement_and_plural_session_ids(
         call_kwargs[name] = None if default is PydanticUndefined else default
 
     call_kwargs.update(
-        data=["remote data"],
+        data=None,
+        raw_data=["remote data"],
         datasetName="main_dataset",
         user=SimpleNamespace(id="user-1"),
         session_id="current-session",
