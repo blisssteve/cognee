@@ -809,9 +809,10 @@ def _task_names(tasks):
     return [t.executable.__name__ for t in tasks]
 
 
-async def _cognify_standard_tasks(**kwargs):
+async def _cognify_standard_tasks(*, _ensure_extractor_runtime=None, **kwargs):
     cognify_module = _cognify_module()
     migrations = importlib.import_module("cognee.modules.migrations.startup")
+    ensure_extractor_runtime = _ensure_extractor_runtime or AsyncMock()
     captured = {}
 
     async def execute_pipeline(**pipeline_kwargs):
@@ -822,6 +823,7 @@ async def _cognify_standard_tasks(**kwargs):
     with (
         patch.object(migrations, "run_migrations_and_block", AsyncMock()),
         patch.object(cognify_module, "get_pipeline_executor", return_value=execute_pipeline),
+        patch.object(cognify_module, "ensure_extractor_runtime", ensure_extractor_runtime),
     ):
         await cognify_module.cognify(chunk_size=512, **kwargs)
 
@@ -882,12 +884,19 @@ async def test_cognify_extractor_rejects_unknown_values_and_custom_graph_models(
 
 
 @pytest.mark.asyncio
-async def test_cognify_extractor_gliner_without_the_extra_fails_with_install_hint():
-    with (
-        patch.object(tasks_module, "require_gliner2", side_effect=GlinerNotInstalledError()),
-        pytest.raises(GlinerNotInstalledError, match=r"cognee\[gliner\]"),
-    ):
-        await _cognify_standard_tasks(extractor="gliner_demo")
+async def test_cognify_extractor_propagates_runtime_installer_failure():
+    from cognee.tasks.graph.gliner_demo.install import GlinerInstallError
+
+    install_error = GlinerInstallError("No package installer is available.", "installer")
+    ensure_extractor_runtime = AsyncMock(side_effect=install_error)
+    with pytest.raises(GlinerInstallError, match="No package installer"):
+        await _cognify_standard_tasks(
+            extractor="gliner_demo",
+            _ensure_extractor_runtime=ensure_extractor_runtime,
+        )
+
+    ensure_extractor_runtime.assert_awaited_once()
+    assert ensure_extractor_runtime.await_args.args[0] == "gliner_demo"
 
 
 @pytest.mark.asyncio
@@ -1029,37 +1038,34 @@ def test_resolve_extractor_auto_follows_the_llm_key():
 
 
 def test_resolve_extractor_auto_reads_the_keyless_rule_by_default():
-    from cognee.modules.cognify import config as cognify_config_module
     from cognee.modules.cognify.config import resolve_extractor
 
     with (
         patch("cognee.modules.preflight.keyless_local_defaults_apply", return_value=False) as rule,
-        patch.object(cognify_config_module.importlib.util, "find_spec", return_value=object()),
+        patch("importlib.util.find_spec", return_value=object()),
     ):
         assert resolve_extractor(None, _config_with_extractor("auto")) == "llm"
     rule.assert_called_once_with()
     with (
         patch("cognee.modules.preflight.keyless_local_defaults_apply", return_value=True),
-        patch.object(cognify_config_module.importlib.util, "find_spec", return_value=object()),
+        patch("importlib.util.find_spec", return_value=object()),
     ):
         assert resolve_extractor(None, _config_with_extractor("auto")) == "gliner_demo"
 
 
-def test_resolve_extractor_auto_without_key_needs_gliner2_installed():
-    """Keyless ingestion fails fast with the install hint when gliner2 is missing."""
-    from cognee.modules.cognify.config import (
-        KeylessExtractorNotInstalledError,
-        resolve_extractor,
-    )
+def test_resolve_extractor_never_installs_the_gliner_runtime():
+    """Resolution is a decision only; cognify awaits ensure_extractor_runtime to install."""
+    from cognee.modules.cognify.config import resolve_extractor
 
     with (
         patch("importlib.util.find_spec", return_value=None),
-        pytest.raises(KeylessExtractorNotInstalledError, match="cognee\\[gliner\\]"),
+        patch("cognee.tasks.graph.gliner_demo.install.install_gliner_runtime") as install,
     ):
-        resolve_extractor(None, _config_with_extractor("auto"), llm_configured=False)
-    # The explicit setting is left to the gliner task list's own guard.
-    with patch("importlib.util.find_spec", return_value=None):
-        assert resolve_extractor("gliner_demo", _config_with_extractor("auto")) == "gliner_demo"
+        auto = _config_with_extractor("auto")
+        assert resolve_extractor(None, auto, llm_configured=False) == "gliner_demo"
+        assert resolve_extractor("gliner_demo", auto, llm_configured=True) == "gliner_demo"
+        assert resolve_extractor(None, auto, llm_configured=True) == "llm"
+    install.assert_not_called()
 
 
 def test_default_pipeline_needs_llm_formula():

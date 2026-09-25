@@ -91,17 +91,21 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # litellm) already ship in the image. 0.4.0 natively accepts the provenance
 # kwargs (source_ref_key/pipeline_run_id) patch_adapter.py block 5 widened.
 # If PyPI later publishes a fixed-metadata release, prefer it and drop this.
-# ORDER MATTERS: patch_adapter.py must run AFTER this so our still-needed local
-# adapter fixes (has_edges duplicate-row guard, stream_graph_data COGX export,
-# get_id_filtered_graph_data) are applied on top of 0.4.0 — 0.4.0 does NOT
-# carry them, and its has_edges still has the row-index bug (crash class 005).
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 RUN uv pip install --python /app/.venv/bin/python --no-deps \
       "cognee-community-hybrid-adapter-falkor==0.4.0"
 
+# Bake in the GLiNER runtime (keyless graph extraction): CPU-only torch from
+# the PyTorch index plus the gliner extra, so a container never installs it at
+# runtime. This must stay after the final exact sync, which removes packages not
+# present in the lockfile.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    /app/.venv/bin/python -m cognee.tasks.graph.gliner_demo.install
+
 # Apply local compatibility fixes to the separately released FalkorDB adapter
 # (now on top of 0.4.0; blocks 0.4.0 already carries degrade to no-ops).
-# Keep this after the final exact uv sync so a later sync cannot overwrite it.
+# This must stay after both the final exact sync and the 0.4.0 adapter install,
+# so no later package operation can overwrite or invalidate the patched source.
 COPY ./patches/patch_adapter.py /tmp/patch_adapter.py
 RUN /app/.venv/bin/python /tmp/patch_adapter.py && rm /tmp/patch_adapter.py
 
