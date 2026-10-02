@@ -1,5 +1,8 @@
 name: cognee
 version: 0.2.0
+# Declare ontology parsing so Hermes restores it when rebuilding its runtime.
+python_dependencies:
+  - "rdflib>=7,<8"
 description: >
   Cognee knowledge graph memory provider for Hermes Agent. Stores selected
   conversation turns and explicit memory writes in Cognee with session-aware
