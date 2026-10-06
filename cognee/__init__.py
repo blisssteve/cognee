@@ -21,17 +21,20 @@ from cognee.version import get_cognee_version
 #       there will be circular import issues
 __version__ = get_cognee_version()
 
-# Load environment variable settings before setting up logging for LOG_LEVEL.
+# The .env must be loaded before logging is configured, because LOG_LEVEL comes
+# from it. One resolver for the whole process — see cognee.shared.env_file for
+# the search order (working directory first, then the package's own tree).
 # Do not override an already-populated process environment: Docker Compose
 # `environment:` entries must win over values from a mounted local `.env` file.
-import dotenv
+from cognee.shared.env_file import load_env_file, describe_resolution
 
-dotenv.load_dotenv(override=False)
+_env_file = load_env_file()
 
 # NOTE: Log level can be set with the LOG_LEVEL env variable
 from cognee.shared.logging_utils import setup_logging
 
 logger = setup_logging()
+logger.info(describe_resolution(_env_file))
 
 # ---------------------------------------------------------------------------
 # V1 API

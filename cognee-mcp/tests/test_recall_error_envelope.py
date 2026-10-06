@@ -343,6 +343,9 @@ async def test_recall_empty_results_stay_successful(monkeypatch, log_recorder):
         async def recall(self, **kwargs):
             return []
 
+        async def get_recall_state(self, *args, **kwargs):
+            return None
+
     monkeypatch.setattr(server, "cognee_client", EmptyClient())
 
     async with Client(server.mcp) as client:

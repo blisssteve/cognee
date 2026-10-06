@@ -97,15 +97,17 @@ def _source_uri_from_input(data_item: Any) -> str | None:
     its original URL would otherwise be lost. File and object-storage locators
     are preserved as well; ordinary text input deliberately returns ``None``.
     """
+    literal_text = False
     if isinstance(data_item, DataItem):
         metadata = data_item.external_metadata
         if isinstance(metadata, dict):
             explicit = metadata.get("source_uri")
             if isinstance(explicit, str) and explicit.strip():
                 return explicit.strip()
+        literal_text = data_item.literal_text
         data_item = data_item.data
 
-    if isinstance(data_item, str):
+    if isinstance(data_item, str) and not literal_text:
         parsed = urlparse(data_item)
         if parsed.scheme.lower() in {"http", "https", "s3", "file"}:
             return data_item
