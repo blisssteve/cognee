@@ -33,6 +33,15 @@ Mode resolution is deterministic with **no silent fallback**. `COGNEE_MODE=auto`
 
 `LLM_API_KEY` is **not** an implicit Cognee credential. Use `COGNEE_API_TOKEN` (alias `COGNEE_API_KEY`); the legacy `LLM_API_KEY` reuse is gated behind `COGNEE_ALLOW_LLM_KEY_CREDENTIAL=true`.
 
+## Selectively adopted upstream fixes
+
+The hardened provider adapts official `de659ea` (unreadable recall filtering) and `c05bf00` (content-addressed upload filenames), rather than replacing its routing/lifecycle architecture:
+
+- API memory uploads use `memory-<SHA-256 of UTF-8 content, first 32 hex characters>.txt`. Identical content retains the same name; differing content no longer shares `data.txt` and triggers the server's explicit-document-update guard.
+- Recall discards items without readable text, supports text/answer/content/chunk/summary and model results, preserves useful metadata in tool output, and reports the retained memory count. Reference blocks retain QA question/context and never inject arbitrary object reprs or empty/error envelopes.
+- Canonical UUID, profile node sets, ontology and session-plus-graph retrieval remain unchanged. No dependency pin or official graph-only recall switch was adopted.
+- Existing Hermes processes may hold the previous imported class. Reopen/resume the conversation to construct a fresh provider; source installation does not hot-reload existing instances and does not require restarting Cognee.
+
 ## Setup
 
 ### 1. Environment Variables

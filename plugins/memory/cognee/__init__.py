@@ -366,7 +366,10 @@ class CogneeAPIClient:
         session_id: Optional[str] = None,
         **kwargs,
     ):
-        files = {"data": ("data.txt", data, "text/plain")}
+        # Content-addressed names avoid the server's same-name/update guard
+        # while retaining stable identity for identical memory content.
+        digest = hashlib.sha256(data.encode("utf-8")).hexdigest()[:32]
+        files = {"data": (f"memory-{digest}.txt", data, "text/plain")}
         dataset_id = kwargs.get("dataset_id")
         form: Dict[str, Any] = (
             {"datasetId": dataset_id} if dataset_id else {"datasetName": dataset_name}
@@ -874,6 +877,55 @@ ALL_TOOL_SCHEMAS = [
 # ---------------------------------------------------------------------------
 # Provider implementation
 # ---------------------------------------------------------------------------
+
+
+def _readable_recall_text(value: Any) -> str:
+    """Extract actual text, never a response envelope or an object repr."""
+    if isinstance(value, str):
+        return value if value.strip() else ""
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return "\n".join(item for item in value if item.strip())
+    return ""
+
+
+def _normalize_recall_results(results: Any) -> list[dict[str, Any]]:
+    """Retain readable results and their metadata for rendering and hit counts."""
+    if isinstance(results, str):
+        try:
+            results = json.loads(results)
+        except json.JSONDecodeError:
+            pass
+    if isinstance(results, dict) and "result" in results:
+        results = results["result"]
+    if not isinstance(results, list):
+        results = [results]
+    normalized: list[dict[str, Any]] = []
+    for item in results:
+        if isinstance(item, str):
+            entry = {"text": item}
+        elif isinstance(item, dict):
+            entry = dict(item)
+        else:
+            entry = {}
+            for method_name in ("model_dump", "to_dict"):
+                method = getattr(item, method_name, None)
+                if callable(method):
+                    try:
+                        dumped = method()
+                    except Exception:
+                        continue
+                    if isinstance(dumped, dict):
+                        entry = dict(dumped)
+                        break
+        text = next(
+            (text for key in ("answer", "text", "content", "chunk_text", "summary")
+             if (text := _readable_recall_text(entry.get(key)))),
+            "",
+        )
+        if text:
+            entry["text"] = text
+            normalized.append(entry)
+    return normalized
 
 
 class CogneeMemoryProvider(MemoryProvider):
@@ -2578,10 +2630,11 @@ class CogneeMemoryProvider(MemoryProvider):
             ),
             timeout=self._timeouts["recall"],
         )
+        items = _normalize_recall_results(res)
         return json.dumps(
             {
-                "result": self._format_search_results(res),
-                "count": len(res) if res else 0,
+                "result": self._format_search_results(items),
+                "count": len(items),
                 "search_type": st,
             }
         )
@@ -2813,34 +2866,24 @@ class CogneeMemoryProvider(MemoryProvider):
     @staticmethod
     def _format_search_results(results: Any, as_reference_block: bool = False) -> str:
         try:
-            if isinstance(results, str):
-                try:
-                    results = json.loads(results)
-                except json.JSONDecodeError:
-                    return results if not as_reference_block else ""
-            if isinstance(results, dict):
-                results = results.get("result", results)
-            if isinstance(results, str):
-                return results if not as_reference_block else ""
-            if not isinstance(results, list):
-                results = [results]
-
             lines: list[str] = []
-            for r in results:
-                if isinstance(r, dict):
-                    text = json.dumps(r, default=str)
-                else:
-                    text = str(r)
+            for entry in _normalize_recall_results(results):
+                text = entry["text"]
+                if as_reference_block:
+                    question = _readable_recall_text(entry.get("question"))
+                    context = _readable_recall_text(entry.get("context"))
+                    if question:
+                        text = f"Question: {question}\nAnswer: {text}"
+                    if context:
+                        text = f"Context: {context}\n{text}"
                 if len(text) > 2000:
                     text = text[:2000] + "\u2026[truncated]"
                 if as_reference_block:
                     lines.append(text)
                 else:
-                    entry = (
-                        json.loads(text)
-                        if isinstance(text, str) and text.startswith("{")
-                        else {"text": text}
-                    )
+                    # Bound text before serialization; truncating serialized
+                    # JSON can produce invalid output and repr fallback.
+                    entry["text"] = text
                     lines.append(json.dumps(entry, default=str))
             combined = "\n\n".join(lines)
             if as_reference_block and combined:
@@ -2851,7 +2894,7 @@ class CogneeMemoryProvider(MemoryProvider):
                 )
             return combined
         except Exception:
-            return str(results) if not as_reference_block else ""
+            return ""
 
 
 # ---------------------------------------------------------------------------
