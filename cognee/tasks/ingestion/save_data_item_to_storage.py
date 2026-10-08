@@ -130,12 +130,12 @@ async def save_data_item_to_storage_detailed(
         return await save_data_to_file_detailed(data_item)
 
     if isinstance(data_item, DataItem):
-        # Migration archives deliberately wrap source text in a literal
-        # DataItem. Preserve that wrapper so URL-looking document content is
-        # stored as text instead of being fetched as an external URL.
         if data_item.literal_text:
             if not isinstance(data_item.data, str):
                 raise IngestionError(message="DataItem.literal_text requires a string payload.")
+            # Store verbatim: never read this string as a URL, s3 path or local
+            # path (see DataItem.literal_text). Every storage path ends here, so
+            # the flag holds on add(), its incremental pre-save, and update().
             return await save_data_to_file_detailed(data_item.data)
         # If instance is DataItem use the underlying data
         return await save_data_item_to_storage_detailed(data_item.data)

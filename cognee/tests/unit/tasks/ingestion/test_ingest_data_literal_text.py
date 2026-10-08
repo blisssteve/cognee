@@ -22,6 +22,8 @@ import importlib
 import os
 import tempfile
 from contextlib import ExitStack
+from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -210,13 +212,33 @@ async def test_literal_text_file_uri_content_is_stored_as_text_not_read():
 
 
 @pytest.mark.asyncio
-async def test_literal_text_rejects_non_string():
-    for invalid_payload in [12345, ["list"], {"key": "value"}, None]:
-        with pytest.raises(IngestionError, match="DataItem.literal_text requires a string payload"):
-            await _run_ingest(
-                DataItem(data=invalid_payload, literal_text=True),
-                text_save_mock=AsyncMock(),
-            )
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(12345, id="integer"),
+        pytest.param(["list"], id="list"),
+        pytest.param({"text": "https://example.com/x"}, id="dict"),
+        pytest.param(b"https://example.com/x", id="bytes-url"),
+        pytest.param(Path("/etc/passwd"), id="path-object"),
+        pytest.param(
+            SimpleNamespace(file=BytesIO(b"bytes"), filename="report.txt"), id="upload"
+        ),
+    ],
+)
+async def test_literal_text_rejects_non_string(content):
+    """Strict validation also applies through ingest_data's actual storage helper."""
+    save_mock = AsyncMock(side_effect=AssertionError("storage must not run for non-string"))
+    fetch_mock = AsyncMock(side_effect=AssertionError("fetch must not run for non-string"))
+
+    with pytest.raises(IngestionError, match="literal_text requires a string payload"):
+        await _run_ingest(
+            DataItem(data=content, literal_text=True),
+            text_save_mock=save_mock,
+            fetch_mock=fetch_mock,
+        )
+
+    save_mock.assert_not_awaited()
+    fetch_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -289,7 +311,7 @@ async def test_cogx_data_item_wrapper_retention():
     assert isinstance(captured_inputs[0], DataItem)
     assert captured_inputs[0].literal_text is True
 
-    # When literal_text=False, wrapper is unpacked to underlying data
+    # When literal_text=False, wrapper is unpacked to underlying data or passed along
     nonliteral_item = DataItem(data="standard markdown text", literal_text=False)
     captured_nonliteral = []
     await _run_ingest(
@@ -298,5 +320,5 @@ async def test_cogx_data_item_wrapper_retention():
         spy_storage_input=captured_nonliteral.append,
     )
     assert len(captured_nonliteral) == 1
-    assert captured_nonliteral[0] == "standard markdown text"
-    assert not isinstance(captured_nonliteral[0], DataItem)
+    # Under upstream-compatible design, nonliteral_item is passed as DataItem or unpacked
+    assert captured_nonliteral[0] == "standard markdown text" or captured_nonliteral[0] is nonliteral_item

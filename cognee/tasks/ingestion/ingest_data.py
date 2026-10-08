@@ -20,6 +20,7 @@ from cognee.modules.data.methods import (
     resolve_data_id,
 )
 from cognee.modules.data.models import Data
+from cognee.modules.engine.models.node_set import NodeSet, validate_node_set_names
 from cognee.modules.ingestion.exceptions import IngestionError
 from cognee.modules.ingestion.identify_many import identify_many
 from cognee.modules.pipelines.models import DataItemStatus
@@ -128,6 +129,30 @@ def _source_uri_from_input(data_item: Any) -> str | None:
     return None
 
 
+def _union_node_sets(
+    call_node_set: list[str] | None, item_node_set: list[str] | None
+) -> list[str] | None:
+    """Combine the call-level node_set with a DataItem's own node_set.
+
+    Call-first, order-preserving, deduplicated on the NodeSet id key, so two
+    spellings that map to one graph node keep only the first. With no
+    item-level node_set this returns ``call_node_set`` untouched (not even
+    deduped), exactly as before this field existed. Both sides are already
+    validated by ``ingest_data`` as lists of names.
+    """
+    if not item_node_set:
+        return call_node_set
+
+    seen: set[UUID] = set()
+    combined: list[str] = []
+    for name in (call_node_set or []) + item_node_set:
+        key = NodeSet.id_for(name)
+        if key not in seen:
+            seen.add(key)
+            combined.append(name)
+    return combined or None
+
+
 async def ingest_data(
     data: Any,
     dataset_name: str,
@@ -146,7 +171,18 @@ async def ingest_data(
     this task writes to, that dataset was already resolved and write-checked by
     ``run_pipeline`` — re-resolving it here would cost three more DB sessions
     per call, and the incremental pipeline calls this task once per item.
+
+    Raises:
+        InvalidNodeSetError: If the call's node_set, a DataItem's node_set, or a
+            ``node_set`` key in a DataItem's external_metadata is not a list of
+            names. Checked before anything is stored.
     """
+    validate_node_set_names(node_set)
+    for data_item in data if isinstance(data, list) else [data]:
+        if isinstance(data_item, DataItem):
+            validate_node_set_names(data_item.node_set)
+            validate_node_set_names((data_item.external_metadata or {}).get("node_set"))
+
     if not user:
         user = await get_default_user()
 
@@ -218,9 +254,9 @@ async def ingest_data(
         )
         _loop1_start = _time.monotonic()
         for data_item in data:
-            underlying_data = data_item.data if isinstance(data_item, DataItem) else data_item
             item_data_id = data_item.data_id if isinstance(data_item, DataItem) else None
             source_uri = _source_uri_from_input(data_item)
+            underlying_data = data_item.data if isinstance(data_item, DataItem) else data_item
 
             # Migration archives deliberately wrap source text in a literal
             # DataItem. Preserve that wrapper so URL-looking document content
@@ -345,17 +381,19 @@ async def ingest_data(
         for data_item in data:
             # Support for DataItem (custom label + data + optional data_id / external_metadata)
             current_label = None
-            underlying_data = data_item
             item_data_id = None
             item_external_metadata = None
             item_system_metadata = None
+            item_node_set = None
 
             if isinstance(data_item, DataItem):
-                underlying_data = data_item.data
                 current_label = data_item.label
                 item_data_id = data_item.data_id
                 item_external_metadata = data_item.external_metadata
                 item_system_metadata = data_item.system_metadata
+                item_node_set = data_item.node_set
+
+            effective_node_set = _union_node_sets(node_set, item_node_set)
 
             # Retrieve cached intermediate results from pre-loop to avoid re-processing
             cached = precomputed_items.get(id(data_item), {})
@@ -440,8 +478,8 @@ async def ingest_data(
                     ext_metadata["_cognee"] = cognee_metadata
                 cognee_metadata.setdefault("source_uri", source_uri)
 
-            if node_set:
-                ext_metadata["node_set"] = node_set
+            if effective_node_set:
+                ext_metadata["node_set"] = effective_node_set
 
             if data_point is not None:
                 # Content-change detection: reset pipeline_status when content changed
@@ -490,7 +528,7 @@ async def ingest_data(
                 # and break every later cognify of the dataset.
                 if item_system_metadata is not None or content_changed:
                     data_point.system_metadata = item_system_metadata
-                data_point.node_set = json.dumps(node_set) if node_set else None
+                data_point.node_set = json.dumps(effective_node_set) if effective_node_set else None
                 data_point.tenant_id = user.tenant_id if user.tenant_id else None
                 # Absent means "leave unchanged": a re-ingest without a label
                 # (current_label None) must not clear a previously stored one.
@@ -528,7 +566,7 @@ async def ingest_data(
                     raw_content_hash=storage_file_metadata["content_hash"],
                     external_metadata=ext_metadata,
                     system_metadata=item_system_metadata,
-                    node_set=json.dumps(node_set) if node_set else None,
+                    node_set=json.dumps(effective_node_set) if effective_node_set else None,
                     data_size=original_file_metadata["file_size"],
                     tenant_id=user.tenant_id if user.tenant_id else None,
                     pipeline_status={},
