@@ -386,7 +386,7 @@ class CogneeAPIClient:
         config = kwargs.get("config") or {}
         if not ontology_keys and isinstance(config, dict):
             ontology_keys = config.get("ontology_config", {}).get("ontology_keys")
-        if ontology_keys:
+        if ontology_keys and not session_id:
             form["ontology_key"] = ontology_keys
         if kwargs.get("run_in_background") is not None:
             form["run_in_background"] = str(bool(kwargs["run_in_background"])).lower()

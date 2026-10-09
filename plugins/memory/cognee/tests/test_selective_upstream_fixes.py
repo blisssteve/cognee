@@ -108,5 +108,153 @@ def test_remember_upload_content_hash_and_wire_fields(monkeypatch):
     assert names[0] == names[2] == expected
     assert names[1] != names[0]
     assert calls[0]['files']['data'][1:] == ('first memory 🐾', 'text/plain')
-    assert calls[0]['data'] == {'datasetId': 'canonical', 'session_id': 'session-a', 'node_set': ['cognee', 'hermes_agent'], 'ontology_key': ['ont_test'], 'run_in_background': 'false'}
+    assert calls[0]['data'] == {'datasetId': 'canonical', 'session_id': 'session-a', 'node_set': ['cognee', 'hermes_agent'], 'run_in_background': 'false'}
     assert calls[0]['headers'] == client._auth_header()
+
+
+def test_remember_wire_session_and_permanent_ontology_isolation(monkeypatch):
+    """Regression test: Cognee 1.6.3 rejects session_id + ontology_key.
+
+    Session-scoped writes must omit ontology_key from wire payload while
+    retaining session_id and all other fields. Permanent writes (session_id=None)
+    must preserve ontology config and ontology_key. Original config dict must
+    not be mutated.
+    """
+    p = load_plugin()
+    client = p.CogneeAPIClient(api_url='http://example.invalid', api_token='synthetic-token')
+    calls = []
+
+    async def fake_request(*args, **kwargs):
+        calls.append(kwargs)
+        return {'ok': True}
+
+    monkeypatch.setattr(client, '_request', fake_request)
+
+    original_config = {
+        'ontology_config': {'ontology_keys': ['ont_canonical', 'ont_domain']},
+        'unrelated_field': 'preserve_me',
+        'nested': {'num': 42, 'flag': True},
+    }
+    config_copy = json.loads(json.dumps(original_config))
+
+    # Case 1: Session-scoped write with config dictionary
+    asyncio.run(
+        client.remember(
+            'session memory entry',
+            session_id='session-123',
+            dataset_id='canonical',
+            node_set=['cognee', 'agent'],
+            custom_prompt='extract relations',
+            chunks_per_batch=12,
+            run_in_background=True,
+            config=original_config,
+        )
+    )
+
+    call1 = calls[-1]
+    # session_id must be retained
+    assert call1['data']['session_id'] == 'session-123'
+    # ontology_key must be omitted on session-scoped writes
+    assert 'ontology_key' not in call1['data']
+    # other wire fields must be preserved
+    assert call1['data']['datasetId'] == 'canonical'
+    assert call1['data']['node_set'] == ['cognee', 'agent']
+    assert call1['data']['custom_prompt'] == 'extract relations'
+    assert call1['data']['chunks_per_batch'] == '12'
+    assert call1['data']['run_in_background'] == 'true'
+    # original config must not be mutated
+    assert original_config == config_copy
+
+    # Case 2: Session-scoped write with explicit ontology_key kwargs
+    asyncio.run(
+        client.remember(
+            'session memory direct key',
+            session_id='session-456',
+            dataset_name='dev_dataset',
+            ontology_key=['ont_direct'],
+        )
+    )
+    call2 = calls[-1]
+    assert call2['data']['session_id'] == 'session-456'
+    assert 'ontology_key' not in call2['data']
+    assert call2['data']['datasetName'] == 'dev_dataset'
+
+    # Case 3: Permanent write (session_id=None) with config dictionary
+    asyncio.run(
+        client.remember(
+            'permanent memory entry',
+            session_id=None,
+            dataset_id='canonical',
+            node_set=['cognee'],
+            config=original_config,
+        )
+    )
+    call3 = calls[-1]
+    # session_id must not be present
+    assert 'session_id' not in call3['data']
+    # ontology_key must be preserved
+    assert call3['data']['ontology_key'] == ['ont_canonical', 'ont_domain']
+    assert call3['data']['datasetId'] == 'canonical'
+    assert call3['data']['node_set'] == ['cognee']
+    assert original_config == config_copy
+
+    # Case 4: Permanent write with explicit ontology_key kwarg
+    asyncio.run(
+        client.remember(
+            'permanent memory direct key',
+            session_id=None,
+            dataset_name='main_dataset',
+            ontology_key=['ont_direct'],
+        )
+    )
+    call4 = calls[-1]
+    assert 'session_id' not in call4['data']
+    assert call4['data']['ontology_key'] == ['ont_direct']
+    assert call4['data']['datasetName'] == 'main_dataset'
+
+
+def test_provider_remember_session_vs_permanent_ontology_wire(monkeypatch):
+    """End-to-end provider test: _remember_options injects ontology config,
+
+    and wire client correctly filters ontology_key for session writes while
+    keeping it for permanent writes.
+    """
+    p = load_plugin()
+    provider = p.CogneeMemoryProvider()
+    provider._mode = 'api'
+    provider._dataset_name = 'main_dataset'
+    provider._node_set = ['cognee']
+    provider._custom_prompt = None
+    provider._chunks_per_batch = None
+    provider._ontology_config = {
+        'ontology_config': {'ontology_keys': ['ont_active']},
+    }
+
+    client = p.CogneeAPIClient(api_url='http://example.invalid', api_token='synthetic-token')
+    provider._api_client = client
+    provider._circuit_breaker = p.CircuitBreaker()
+    calls = []
+
+    async def fake_request(*args, **kwargs):
+        calls.append(kwargs)
+        return {'ok': True}
+
+    monkeypatch.setattr(client, '_request', fake_request)
+
+    # Provider session-scoped remember
+    asyncio.run(
+        provider._remember('context snippet', session_id='session-scoped-999')
+    )
+    call_session = calls[-1]
+    assert call_session['data']['session_id'] == 'session-scoped-999'
+    assert 'ontology_key' not in call_session['data']
+    assert call_session['data']['node_set'] == ['cognee']
+
+    # Provider permanent remember (session_id=None)
+    asyncio.run(
+        provider._remember('permanent knowledge', session_id=None)
+    )
+    call_permanent = calls[-1]
+    assert 'session_id' not in call_permanent['data']
+    assert call_permanent['data']['ontology_key'] == ['ont_active']
+    assert call_permanent['data']['node_set'] == ['cognee']
