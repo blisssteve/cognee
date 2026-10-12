@@ -417,15 +417,26 @@ if bin_name == "docker":
                 for line in answer_sql(db, sql):
                     emit(line + "\n")
                 sys.exit(0)
-            # session mode: streaming REPL over stdin lines
+            # session mode: streaming REPL over stdin lines.
+            # Transport-faithful statement termination: real psql executes a
+            # statement only when it sees ';'. A line without one stays in
+            # psql's input buffer (no output, ever) because our stdin never
+            # closes - this is exactly how the live capture hung for
+            # COUNT_TIMEOUT per DB ("session_setup_failed"). The fake must
+            # reproduce that or regression tests cannot see the bug.
+            pending = ""
             for raw in sys.stdin:
-                sql = raw.rstrip("\n")
-                if not sql.strip():
+                sql = (pending + raw.rstrip("\n")).strip()
+                pending = ""
+                if not sql:
                     continue
-                if sql.strip() in ("\\q", "COMMIT", "ROLLBACK"):
+                if sql in ("\\q", "COMMIT", "ROLLBACK"):
                     log("psql_sql", target=target, db=db, sql=sql)
-                    if sql.strip() == "\\q":
+                    if sql == "\\q":
                         sys.exit(0)
+                    continue
+                if not sql.endswith(";"):
+                    pending = sql + " "
                     continue
                 log("psql_sql", target=target, db=db, sql=sql)
                 for line in answer_sql(db, sql):

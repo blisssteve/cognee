@@ -536,8 +536,8 @@ capture_one_db() { # $1=db
     OVERALL_FAILED=1; return 1
   fi
 
-  local vec_sql="SELECT c.relname||'|'||a.attname||'|'||a.atttypmod FROM pg_attribute a JOIN pg_class c ON a.attrelid = c.oid JOIN pg_namespace n ON c.relnamespace = n.oid JOIN pg_type t ON a.atttypid = t.oid WHERE n.nspname = 'public' AND t.typname = 'vector' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY 1, 2"
-  local idx_sql="SELECT tablename||'|'||indexname||'|'||indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1, 2"
+  local vec_sql="SELECT c.relname||'|'||a.attname||'|'||a.atttypmod FROM pg_attribute a JOIN pg_class c ON a.attrelid = c.oid JOIN pg_namespace n ON c.relnamespace = n.oid JOIN pg_type t ON a.atttypid = t.oid WHERE n.nspname = 'public' AND t.typname = 'vector' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY 1"
+  local idx_sql="SELECT tablename||'|'||indexname||'|'||indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1"
   local ext_sql="SELECT extname||'|'||extversion FROM pg_extension ORDER BY 1"
   if [[ "$COUNT_MODE" == snapshot ]]; then
     session_send "${vec_sql}; SELECT 'vec-EOS';" || { session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="vector_meta_failed"; DB_ERRMSG["$db"]="session died reading vector metadata"; OVERALL_FAILED=1; return 1; }
