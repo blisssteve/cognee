@@ -1,4 +1,3 @@
-import asyncio
 import os
 from typing import Literal, Union
 from uuid import UUID
@@ -57,9 +56,6 @@ from cognee.tasks.temporal_graph.extract_knowledge_graph_from_events import (
 )
 
 logger = get_logger("cognify")
-
-
-update_status_lock = asyncio.Lock()
 
 
 def _get_default_data_per_batch() -> int:
