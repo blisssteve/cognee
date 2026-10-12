@@ -376,13 +376,13 @@ for e in facts["databases"]:
         vec_sql = ("SELECT c.relname||'|'||a.attname||'|'||a.atttypmod FROM pg_attribute a "
                    "JOIN pg_class c ON a.attrelid=c.oid JOIN pg_namespace n ON c.relnamespace=n.oid "
                    "JOIN pg_type t ON a.atttypid=t.oid WHERE n.nspname='public' AND t.typname='vector' "
-                   "AND a.attnum>0 AND NOT a.attisdropped ORDER BY 1,2")
+                   "AND a.attnum>0 AND NOT a.attisdropped ORDER BY 1")
         got_vec = psql(db, vec_sql)
         row["vector_match"] = got_vec == e["vector_columns"]
         if not row["vector_match"]:
             row["problems"].append(f"vector columns: manifest={len(e['vector_columns'])} restored={len(got_vec)} entries differ")
         # 5. index metadata
-        got_idx = psql(db, "SELECT tablename||'|'||indexname||'|'||indexdef FROM pg_indexes WHERE schemaname='public' ORDER BY 1,2")
+        got_idx = psql(db, "SELECT tablename||'|'||indexname||'|'||indexdef FROM pg_indexes WHERE schemaname='public' ORDER BY 1")
         row["index_match"] = got_idx == e["indexes"]
         if not row["index_match"]:
             row["problems"].append(f"indexes: manifest={len(e['indexes'])} restored={len(got_idx)} entries differ")
