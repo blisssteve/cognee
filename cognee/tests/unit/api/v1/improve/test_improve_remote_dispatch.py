@@ -40,6 +40,9 @@ async def test_improve_forwards_explicit_remote_controls(monkeypatch):
         "session_ids": ["session-1"],
         "build_global_context_index": True,
         "build_truth_subspace": True,
+        # review_conflicts is always forwarded (default False) so the remote
+        # server-side ImprovePayloadDTO accepts it; parity requires the wire.
+        "review_conflicts": False,
     }
 
 
