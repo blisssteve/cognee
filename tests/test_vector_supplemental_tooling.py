@@ -128,10 +128,16 @@ def answer_sql(db, sql):
         lines.append("17.6 (Debian 17.6-1.pgdg12+1)")
     elif "FROM pg_database" in core:
         rows = []
+        bool_words = scenario.get("inventory_bool_words", False)
+        t_val = "true" if bool_words else "t"
+        f_val = "false" if bool_words else "f"
         for name, s in sorted((scenario.get("databases") or {}).items()):
-            rows.append("%s|%d|%s|f" % (name, s.get("size", 1000000), "f" if fail_connect(name) else "t"))
+            conn_ok = not fail_connect(name) and s.get("allowconn", True)
+            allowconn = t_val if conn_ok else f_val
+            istemplate = t_val if s.get("istemplate", False) else f_val
+            rows.append("%s|%d|%s|%s" % (name, s.get("size", 1000000), allowconn, istemplate))
         for t in scenario.get("templates", ["template0", "template1"]):
-            rows.append("%s|1000000|t|t" % t)
+            rows.append("%s|1000000|%s|%s" % (t, t_val, t_val))
         lines += rows
     elif "typname = 'vector'" in core or "typname='vector'" in core:
         lines += list(spec.get("vector", []))
@@ -143,19 +149,27 @@ def answer_sql(db, sql):
         # capture-side per-table count evidence. The capture script concatenates
         # one statement per table into a single send, so the whole batch must be
         # matched here; the table anchor is FROM public."<table>" per statement.
-        # This branch MUST precede the single-table `FROM public."<t>"$` form:
+        # This branch MUST precede the single-table `FROM public."<t>"` form:
         # a multi-statement batch contains `FROM public."<t>";` (semicolon), not
         # the bare end-of-string form, so the single-table branch would otherwise
         # swallow the batch and answer "0" - losing every table count.
         counts = spec.get("counts", {})
-        for mm in re.finditer(r"SELECT 'C\|([^']+)'.*?FROM\s+public\.\"([^\"]+)\"", core):
+        omit_counts = spec.get("omit_counts", [])
+        for mm in re.finditer(r"SELECT 'C\|([^']+)'.*?FROM\s+public\.\"" + r"([^\"" + r"]+)\"", core):
             tbl = mm.group(2)
+            if tbl in omit_counts:
+                continue
             lines.append("C|%s|%d" % (tbl, counts.get(tbl, 0)))
     elif "count(*)" in core and 'FROM public."' in core:
         # restore-side verification form: SELECT (count(*))::text FROM public."<table>"
         mm = re.search(r'FROM public\."([^"]+)"\s*$', core)
         tbl = mm.group(1) if mm else ""
-        lines.append(str(spec.get("counts", {}).get(tbl, 0)))
+        if "restored_counts" in spec and tbl in spec["restored_counts"]:
+            lines.append(str(spec["restored_counts"][tbl]))
+        elif tbl == "dataset_database":
+            lines.append("0")
+        else:
+            lines.append(str(spec.get("counts", {}).get(tbl, 0)))
     elif core == "SELECT 1":
         lines.append("1")
     elif "pg_export_snapshot" in core:
@@ -186,6 +200,14 @@ def answer_sql(db, sql):
     else:
         emit_err("fake psql: unhandled SQL: " + core[:120] + "\n")
         sys.exit(3)
+    drop_tag = scenario.get("drop_sentinel_tag")
+    if sentinel and drop_tag and sentinel == f"{drop_tag}-EOS" and db in scenario.get("drop_sentinel_dbs", [db]):
+        sentinel = None
+        if scenario.get("drop_sentinel_exit", True):
+            for line in lines:
+                emit(line + "\n")
+            sys.stdout.flush()
+            sys.exit(0)
     if sentinel:
         lines.append(sentinel)
     return lines
@@ -355,9 +377,13 @@ if bin_name == "docker":
                 log("pg_dump", db=db, snapshot=snap, failed=True)
                 emit_err("pg_dump: error: forced failure\n"); sys.exit(1)
             spec = db_spec(db) or {}
+            canary_text = ""
+            if "public.dataset_database" not in excludes and "secret_canary" in spec:
+                canary_text = ";canary=" + spec["secret_canary"]
             payload = ("PGDMP" + "\x00" * 8 + "db=" + db + ";snap=" + (snap or "quiesced") +
                        ";tables=" + ",".join(spec.get("tables", [])) +
-                       ";counts=" + ",".join("%s:%d" % (t, spec.get("counts", {}).get(t, 0)) for t in spec.get("tables", []))).encode()
+                       ";counts=" + ",".join("%s:%d" % (t, spec.get("counts", {}).get(t, 0)) for t in spec.get("tables", [])) +
+                       canary_text).encode()
             log("pg_dump", db=db, snapshot=snap, excludes=excludes, bytes=len(payload))
             import sys as _s
             _s.stdout.buffer.write(payload)
@@ -453,7 +479,23 @@ class FakeRuntime:
             p.write_text("#!" + sys.executable + "\n" + FAKE_RUNTIME)
             p.chmod(0o755)
         py = self.bindir / "python3"
-        py.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n")
+        py_wrapper = f"""#!{sys.executable}
+import json, os, sys
+args = sys.argv[1:]
+if len(args) >= 7 and args[0] == "-" and os.path.basename(args[2]).startswith("supp-restore-results."):
+    scenario_path = os.environ.get("FAKE_SCENARIO")
+    if scenario_path and os.path.exists(scenario_path):
+        sc = json.loads(open(scenario_path).read())
+        driver_mode = sc.get("driver_mode")
+        if driver_mode == "missing_results":
+            sys.exit(1)
+        elif driver_mode == "corrupt_results":
+            with open(args[2], "w") as f:
+                f.write("{{this is corrupt json: not valid")
+            sys.exit(0)
+os.execv("{sys.executable}", ["{sys.executable}"] + args)
+"""
+        py.write_text(py_wrapper)
         py.chmod(0o755)
         self._shutil = shutil
 
@@ -734,6 +776,50 @@ class CaptureTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("--quiesce-attestation", proc.stderr)
 
+    def test_realistic_bool_inventory(self):
+        # 1. Successful capture with realistic boolean strings ("true" / "false") from pg_database
+        sc = base_scenario(inventory_bool_words=True)
+        rt, proc, run_root = self._apply(sc)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        run_dir = self._only_run_dir(run_root)
+        man = json.loads((run_dir / "manifest.json").read_text())
+        self.assertEqual(len([d for d in man["databases"] if d["status"] == "ok"]), 18)
+
+        # 2. Database with datallowconn=false ("false") fails closed
+        sc_disallow = base_scenario(inventory_bool_words=True)
+        sc_disallow["databases"][UUID_DBS[3]]["allowconn"] = False
+        rt2, proc2, run_root2 = self._apply(sc_disallow)
+        self.assertNotEqual(proc2.returncode, 0)
+        run_dir2 = self._only_run_dir(run_root2)
+        man2 = json.loads((run_dir2 / "manifest.json").read_text())
+        bad = [d for d in man2["databases"] if d["name"] == UUID_DBS[3]][0]
+        self.assertEqual(bad["status"], "error")
+        self.assertEqual(bad["error"]["code"], "datallowconn_false")
+
+    def test_dropped_metadata_sentinel_and_incomplete_counts_failure(self):
+        # 1. Dropped metadata sentinel fails closed with vector_meta_failed
+        sc_sentinel = base_scenario(drop_sentinel_tag="vec", drop_sentinel_dbs=[UUID_DBS[1]])
+        rt1, proc1, run_root1 = self._apply(sc_sentinel)
+        self.assertNotEqual(proc1.returncode, 0)
+        run_dir1 = self._only_run_dir(run_root1)
+        man1 = json.loads((run_dir1 / "manifest.json").read_text())
+        bad1 = [d for d in man1["databases"] if d["name"] == UUID_DBS[1]][0]
+        self.assertEqual(bad1["status"], "error")
+        self.assertEqual(bad1["error"]["code"], "vector_meta_failed")
+        self.assertFalse((run_dir1 / f"{UUID_DBS[1]}.dump").exists())
+
+        # 2. Incomplete count coverage fails closed with counts_coverage_mismatch
+        sc_counts = base_scenario()
+        sc_counts["databases"][UUID_DBS[2]]["omit_counts"] = ["table_two"]
+        rt2, proc2, run_root2 = self._apply(sc_counts)
+        self.assertNotEqual(proc2.returncode, 0)
+        run_dir2 = self._only_run_dir(run_root2)
+        man2 = json.loads((run_dir2 / "manifest.json").read_text())
+        bad2 = [d for d in man2["databases"] if d["name"] == UUID_DBS[2]][0]
+        self.assertEqual(bad2["status"], "error")
+        self.assertEqual(bad2["error"]["code"], "counts_coverage_mismatch")
+        self.assertFalse((run_dir2 / f"{UUID_DBS[2]}.dump").exists())
+
 
 def receipt_status(run_dir: Path) -> str:
     return json.loads((run_dir / "run-receipt.json").read_text())["status"]
@@ -958,6 +1044,92 @@ class RestoreTests(unittest.TestCase):
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn("already in use", proc.stderr)
                 self.assertNotIn("container_run", {e["event"] for e in rt.events()})
+
+    def test_allow_dataset_database_secret_canary_excluded_and_declared_counts_vs_restore0(self):
+        target_db = UUID_DBS[2]
+        canary = "SECRET_CANARY_NEVER_LEAK_12345"
+        sc = base_scenario()
+        sc["databases"][target_db]["tables"] = ["dataset_database", "table_one"]
+        sc["databases"][target_db]["counts"] = {"dataset_database": 42, "table_one": 100}
+        sc["databases"][target_db]["secret_canary"] = canary
+
+        # Step 1: Capture with --allow-dataset-database
+        rt_cap = FakeRuntime(sc)
+        run_root = Path(tempfile.mkdtemp(prefix="supp-target-")) / "supp"
+        args = ["--apply", "--target-root", str(run_root), "--allow-off-mnt-c", "--allow-dataset-database"]
+        proc_cap = run_script(CAPTURE, args, rt_cap.env(), confirm_env={"CONFIRM_VECTOR_SUPPLEMENTAL_BACKUP": "YES"})
+        self.assertEqual(proc_cap.returncode, 0, proc_cap.stderr)
+
+        runs = sorted(run_root.glob("capture-*"))
+        self.assertEqual(len(runs), 1)
+        run_dir = runs[0]
+
+        # Verify real secret-canary is excluded from all dump / artifact files
+        for p in run_dir.rglob("*"):
+            if p.is_file():
+                self.assertNotIn(canary.encode(), p.read_bytes(), f"secret canary leaked into {p}")
+
+        # Verify manifest declares original count and excluded table data
+        man = json.loads((run_dir / "manifest.json").read_text())
+        self.assertTrue(man.get("dataset_database_data_excluded"))
+        self.assertIn("public.dataset_database", man.get("excluded_table_data", []))
+        entry = [d for d in man["databases"] if d["name"] == target_db][0]
+        self.assertEqual(entry["status"], "ok")
+        self.assertEqual(entry["table_counts"]["dataset_database"], 42)
+        self.assertIn("public.dataset_database", entry.get("excluded_table_data", []))
+
+        # Step 2: Restore verification against this captured run_dir
+        # Disposable restore will have 0 rows in dataset_database (restored schema only).
+        # Verifier checks original declared count (42) vs restored count (0) and records coverage_loss.
+        rt_res = FakeRuntime(sc)
+        proc_res = run_script(RESTORE, ["--run-dir", str(run_dir), "--apply"], rt_res.env(),
+                              confirm_env={"CONFIRM_VECTOR_SUPPLEMENTAL_RESTORE": "YES"})
+        self.assertEqual(proc_res.returncode, 0, proc_res.stderr)
+
+        receipt = json.loads((run_dir / "restore-receipt.json").read_text())
+        self.assertEqual(receipt["verification_result"], "verified_disposable_restore")
+        cov_losses = [cl for cl in receipt.get("coverage_loss", []) if cl.get("table") == "dataset_database"]
+        self.assertEqual(len(cov_losses), 1)
+        self.assertEqual(cov_losses[0]["original_rows"], 42)
+        self.assertEqual(cov_losses[0]["restored_rows"], 0)
+        self.assertEqual(cov_losses[0]["reason"], "deliberately excluded table data")
+
+    def test_missing_or_corrupt_driver_results_failure_receipt(self):
+        # 1. Missing driver results: driver crashes / exits before writing results file
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = self._make_run_dir(td)
+            sc_missing = base_scenario(driver_mode="missing_results")
+            rt1 = FakeRuntime(sc_missing)
+            proc1 = run_script(RESTORE, ["--run-dir", str(run_dir), "--apply"], rt1.env(),
+                               confirm_env={"CONFIRM_VECTOR_SUPPLEMENTAL_RESTORE": "YES"})
+            self.assertNotEqual(proc1.returncode, 0)
+            receipt_p1 = run_dir / "restore-receipt.json"
+            self.assertTrue(receipt_p1.exists())
+            receipt1 = json.loads(receipt_p1.read_text())
+            self.assertEqual(receipt1["verification_result"], "restore_verification_failed")
+            self.assertIn("verification driver crashed or exited without producing valid results", receipt1["problems"])
+            self.assertTrue(receipt1["disposable"])
+            self.assertTrue(receipt1["never_touched_production"])
+            self.assertEqual(rt1.state()["containers"], {})
+            self.assertEqual(rt1.state()["volumes"], {})
+
+        # 2. Corrupt driver results: driver writes invalid JSON to results file
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = self._make_run_dir(td)
+            sc_corrupt = base_scenario(driver_mode="corrupt_results")
+            rt2 = FakeRuntime(sc_corrupt)
+            proc2 = run_script(RESTORE, ["--run-dir", str(run_dir), "--apply"], rt2.env(),
+                               confirm_env={"CONFIRM_VECTOR_SUPPLEMENTAL_RESTORE": "YES"})
+            self.assertNotEqual(proc2.returncode, 0)
+            receipt_p2 = run_dir / "restore-receipt.json"
+            self.assertTrue(receipt_p2.exists())
+            receipt2 = json.loads(receipt_p2.read_text())
+            self.assertEqual(receipt2["verification_result"], "restore_verification_failed")
+            self.assertIn("verification driver crashed or exited without producing valid results", receipt2["problems"])
+            self.assertTrue(receipt2["disposable"])
+            self.assertTrue(receipt2["never_touched_production"])
+            self.assertEqual(rt2.state()["containers"], {})
+            self.assertEqual(rt2.state()["volumes"], {})
 
 
 class StaticContractTests(unittest.TestCase):

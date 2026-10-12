@@ -29,10 +29,11 @@
 #   * Fail-closed guards: production container/image identity check, target
 #     root must live directly under /mnt/c (never under /mnt/c/Users), free
 #     capacity floor, per-op timeouts, flock against concurrent captures.
-#   * Secret safety: dumps exclude public.dataset_database row data by
-#     default (same policy as the native backup, Blocker 2). Overriding this
-#     needs --allow-dataset-database. No credential is ever placed on a
-#     command line, in a receipt, or in a log.
+#   * Secret safety: dumps UNCONDITIONALLY exclude public.dataset_database
+#     row data (--exclude-table-data=public.dataset_database; Blocker 2).
+#     Databases containing dataset_database are refused unless
+#     --allow-dataset-database permits capturing their schema with ZERO secret rows.
+#     No credential is ever placed on a command line, in a receipt, or in a log.
 #   * Durable artifacts: per-DB dump + .sha256 + metadata, manifest.json +
 #     manifest.sha256, run-receipt.json (written even on failure via EXIT
 #     trap) all under the run directory on /mnt/c.
@@ -108,8 +109,8 @@ a dedicated /mnt/c root. Streams directly to the destination (no WSL staging).
   --dump-timeout SECS          Per-DB pg_dump bound (default 14400).
   --count-timeout SECS         Statement/read bound for count session (default 1800).
   --min-free-bytes BYTES       Capacity floor override (default: computed from sizes).
-  --allow-dataset-database     Permit dumping public.dataset_database row data
-                               (NOT recommended; secrets).
+  --allow-dataset-database     Permit capture of DBs containing public.dataset_database
+                               (schema captured, row data UNCONDITIONALLY excluded).
   --allow-off-mnt-c            Permit a target root outside /mnt/c (tests only).
 Environment overrides: DOCKER_BIN, DF_BIN, SHA256SUM_BIN, FLOCK_BIN, PG_CONTAINER,
 PG_USER, EXPECTED_PG_IMAGE_CONFIG, VECTOR_SUPPLEMENTAL_TARGET_ROOT.
@@ -366,14 +367,31 @@ session_open() { # $1=db
 
 session_send() { printf '%s\n' "$1" >&"${CSP_IN}" 2>/dev/null || return 1; }
 
-session_read_until() { # $1=tag  -> echoes lines before the sentinel
-  local line
+session_read_until_var() { # $1=tag $2=varname
+  local tag="$1" varname="$2" line accum="" saw_eos=0
   while IFS= read -r -t "$COUNT_TIMEOUT" line <&"${CSP_OUT}"; do
-    if [[ "$line" == "${1}-EOS" ]]; then
-      return 0
+    if [[ "$line" == "${tag}-EOS" ]]; then
+      saw_eos=1
+      break
     fi
-    [[ -n "$line" ]] && printf '%s\n' "$line"
+    if [[ -n "$line" ]]; then
+      if [[ -z "$accum" ]]; then
+        accum="$line"
+      else
+        accum+=$'\n'"$line"
+      fi
+    fi
   done
+  printf -v "$varname" '%s' "$accum"
+  [[ $saw_eos -eq 1 ]]
+}
+
+session_read_until() { # $1=tag  -> echoes lines before the sentinel
+  local out=""
+  if session_read_until_var "$1" out; then
+    [[ -n "$out" ]] && printf '%s\n' "$out"
+    return 0
+  fi
   return 1
 }
 
@@ -387,7 +405,7 @@ session_close() {
 }
 
 session_die() { # unrecoverable session failure
-  [[ -n "$CSP_PID" ]] && { kill "$CSP_PID" 2>/dev/null || true; wait "$CSP_PID" 2>/dev/null || true; }
+  [[ -n "${CSP_PID:-}" ]] && { kill "$CSP_PID" 2>/dev/null || true; wait "$CSP_PID" 2>/dev/null || true; }
   CSP_PID=""
 }
 
@@ -411,28 +429,25 @@ capture_one_db() { # $1=db
       session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="session_send_failed"
       DB_ERRMSG["$db"]="snapshot session died during setup"; OVERALL_FAILED=1; return 1
     fi
-    session_read_until setup >/dev/null || { session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="session_setup_failed"; DB_ERRMSG["$db"]="snapshot session setup timed out"; OVERALL_FAILED=1; return 1; }
-    if ! session_send "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 'begin-EOS';"; then
-      session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="begin_failed"; DB_ERRMSG["$db"]="could not begin repeatable read"; OVERALL_FAILED=1; return 1
+    local dummy_eos=""
+    if ! session_read_until_var setup dummy_eos; then
+      session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="session_setup_failed"
+      DB_ERRMSG["$db"]="snapshot session setup timed out or died"; OVERALL_FAILED=1; return 1
     fi
-    session_read_until begin >/dev/null || { session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="begin_failed"; DB_ERRMSG["$db"]="begin timed out"; OVERALL_FAILED=1; return 1; }
-    # Read the snapshot id directly from the coproc fd in THIS shell context.
-    # Wrapping the read in a command substitution plus a pipeline closes the
-    # coproc fds (verified empirically), so this must stay inline.
+    if ! session_send "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 'begin-EOS';"; then
+      session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="begin_failed"
+      DB_ERRMSG["$db"]="could not begin repeatable read"; OVERALL_FAILED=1; return 1
+    fi
+    if ! session_read_until_var begin dummy_eos; then
+      session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="begin_failed"
+      DB_ERRMSG["$db"]="snapshot session begin timed out or died"; OVERALL_FAILED=1; return 1
+    fi
     session_send "SELECT pg_export_snapshot(); SELECT 'snap-EOS'" || {
       session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="export_snapshot_failed"
       DB_ERRMSG["$db"]="snapshot session died requesting pg_export_snapshot"; OVERALL_FAILED=1; return 1
     }
     snap=""
-    local saw_snap_eos=0
-    while IFS= read -r -t "$COUNT_TIMEOUT" snap_line <&"${CSP_OUT}"; do
-      if [[ "$snap_line" == "snap-EOS" ]]; then
-        saw_snap_eos=1
-        break
-      fi
-      [[ -n "$snap_line" ]] && snap="$snap_line"
-    done
-    if [[ -z "$snap" || $saw_snap_eos -ne 1 ]]; then
+    if ! session_read_until_var snap snap || [[ -z "$snap" ]]; then
       session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="export_snapshot_failed"
       DB_ERRMSG["$db"]="pg_export_snapshot returned empty (session dead or timeout)"; OVERALL_FAILED=1; return 1
     fi
@@ -446,17 +461,21 @@ capture_one_db() { # $1=db
     if ! session_send "${table_list_sql}; SELECT 'tables-EOS';"; then
       session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="tables_failed"; DB_ERRMSG["$db"]="session died listing tables"; OVERALL_FAILED=1; return 1
     fi
-    tables_tsv="$(session_read_until tables || true)"
+    if ! session_read_until_var tables tables_tsv; then
+      session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="tables_failed"; DB_ERRMSG["$db"]="snapshot session died or missing tables-EOS sentinel"; OVERALL_FAILED=1; return 1
+    fi
   else
-    tables_tsv="$(pg_query_lines "$db" "$table_list_sql" || true)"
+    if ! tables_tsv="$(pg_query_lines "$db" "$table_list_sql")"; then
+      DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="tables_failed"; DB_ERRMSG["$db"]="pg_query_lines failed listing tables"; OVERALL_FAILED=1; return 1
+    fi
   fi
   [[ -n "$tables_tsv" ]] || tables_tsv=""
 
-  # Secret guard: refuse to dump dataset_database row data without explicit opt-in.
+  # Secret guard: refuse to capture databases containing dataset_database without explicit opt-in.
   if [[ $ALLOW_DATASET_DATABASE -eq 0 ]] && grep -qxF 'dataset_database' <<<"$tables_tsv"; then
     session_close 2>/dev/null || session_die
     DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="secret_table_present"
-    DB_ERRMSG["$db"]="public.dataset_database present; refusing to dump row data without --allow-dataset-database"
+    DB_ERRMSG["$db"]="public.dataset_database present; refusing to capture without --allow-dataset-database"
     OVERALL_FAILED=1; return 1
   fi
 
@@ -470,9 +489,45 @@ capture_one_db() { # $1=db
     if ! session_send "${counts_sql} SELECT 'counts-EOS';"; then
       session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="counts_failed"; DB_ERRMSG["$db"]="session died during counts"; OVERALL_FAILED=1; return 1
     fi
-    counts_tsv="$(session_read_until counts || true)"
+    if ! session_read_until_var counts counts_tsv; then
+      session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="counts_failed"; DB_ERRMSG["$db"]="snapshot session died or missing counts-EOS sentinel"; OVERALL_FAILED=1; return 1
+    fi
   else
-    counts_tsv="$(pg_query_lines "$db" "${counts_sql%;}" || true)"
+    if [[ -n "$counts_sql" ]]; then
+      if ! counts_tsv="$(pg_query_lines "$db" "${counts_sql%;}")"; then
+        DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="counts_failed"; DB_ERRMSG["$db"]="pg_query_lines failed reading counts"; OVERALL_FAILED=1; return 1
+      fi
+    else
+      counts_tsv=""
+    fi
+  fi
+  [[ -n "$counts_tsv" ]] || counts_tsv=""
+
+  # Verify exact count coverage equals table list (fail closed on missing/empty counts).
+  local -A seen_counts=()
+  local c_prefix c_t c_n
+  while IFS='|' read -r c_prefix c_t c_n; do
+    if [[ "$c_prefix" == "C" && -n "$c_t" && "$c_n" =~ ^[0-9]+$ ]]; then
+      seen_counts["$c_t"]="$c_n"
+    fi
+  done <<<"$counts_tsv"
+
+  local tbl_count=0 missing_counts=0
+  if [[ -n "$tables_tsv" ]]; then
+    while IFS= read -r t; do
+      [[ -n "$t" ]] || continue
+      tbl_count=$((tbl_count + 1))
+      if [[ ! -v seen_counts["$t"] ]]; then
+        missing_counts=$((missing_counts + 1))
+      fi
+    done <<<"$tables_tsv"
+  fi
+
+  if [[ $tbl_count -ne ${#seen_counts[@]} || $missing_counts -ne 0 ]]; then
+    session_close 2>/dev/null || session_die
+    DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="counts_coverage_mismatch"
+    DB_ERRMSG["$db"]="count coverage (${#seen_counts[@]}) does not equal table list (${tbl_count}); missing=${missing_counts}"
+    OVERALL_FAILED=1; return 1
   fi
 
   local vec_sql="SELECT c.relname||'|'||a.attname||'|'||a.atttypmod FROM pg_attribute a JOIN pg_class c ON a.attrelid = c.oid JOIN pg_namespace n ON c.relnamespace = n.oid JOIN pg_type t ON a.atttypid = t.oid WHERE n.nspname = 'public' AND t.typname = 'vector' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY 1, 2"
@@ -480,15 +535,24 @@ capture_one_db() { # $1=db
   local ext_sql="SELECT extname||'|'||extversion FROM pg_extension ORDER BY 1"
   if [[ "$COUNT_MODE" == snapshot ]]; then
     session_send "${vec_sql}; SELECT 'vec-EOS';" || { session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="vector_meta_failed"; DB_ERRMSG["$db"]="session died reading vector metadata"; OVERALL_FAILED=1; return 1; }
-    vec_tsv="$(session_read_until vec || true)"
+    if ! session_read_until_var vec vec_tsv; then
+      session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="vector_meta_failed"; DB_ERRMSG["$db"]="snapshot session died or missing vector metadata sentinel"; OVERALL_FAILED=1; return 1; fi
     session_send "${idx_sql}; SELECT 'idx-EOS';" || { session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="index_meta_failed"; DB_ERRMSG["$db"]="session died reading index metadata"; OVERALL_FAILED=1; return 1; }
-    idx_tsv="$(session_read_until idx || true)"
+    if ! session_read_until_var idx idx_tsv; then
+      session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="index_meta_failed"; DB_ERRMSG["$db"]="snapshot session died or missing index metadata sentinel"; OVERALL_FAILED=1; return 1; fi
     session_send "${ext_sql}; SELECT 'ext-EOS';" || { session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="ext_meta_failed"; DB_ERRMSG["$db"]="session died reading extensions"; OVERALL_FAILED=1; return 1; }
-    ext_tsv="$(session_read_until ext || true)"
+    if ! session_read_until_var ext ext_tsv; then
+      session_die; DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="ext_meta_failed"; DB_ERRMSG["$db"]="snapshot session died or missing extensions sentinel"; OVERALL_FAILED=1; return 1; fi
   else
-    vec_tsv="$(pg_query_lines "$db" "$vec_sql" || true)"
-    idx_tsv="$(pg_query_lines "$db" "$idx_sql" || true)"
-    ext_tsv="$(pg_query_lines "$db" "$ext_sql" || true)"
+    if ! vec_tsv="$(pg_query_lines "$db" "$vec_sql")"; then
+      DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="vector_meta_failed"; DB_ERRMSG["$db"]="pg_query_lines failed reading vector metadata"; OVERALL_FAILED=1; return 1
+    fi
+    if ! idx_tsv="$(pg_query_lines "$db" "$idx_sql")"; then
+      DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="index_meta_failed"; DB_ERRMSG["$db"]="pg_query_lines failed reading index metadata"; OVERALL_FAILED=1; return 1
+    fi
+    if ! ext_tsv="$(pg_query_lines "$db" "$ext_sql")"; then
+      DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="ext_meta_failed"; DB_ERRMSG["$db"]="pg_query_lines failed reading extensions"; OVERALL_FAILED=1; return 1
+    fi
   fi
 
   DB_TABLES_TSV["$db"]="$tables_tsv"
@@ -503,10 +567,7 @@ capture_one_db() { # $1=db
   printf '%s\n' "$idx_tsv" >"$meta_dir/indexes.tsv"
   printf '%s\n' "$ext_tsv" >"$meta_dir/extensions.tsv"
 
-  local dump_args=(-U "$PG_USER" -d "$db" -Fc --no-owner --no-acl)
-  if [[ $ALLOW_DATASET_DATABASE -eq 0 ]]; then
-    dump_args+=(--exclude-table-data=public.dataset_database)
-  fi
+  local dump_args=(-U "$PG_USER" -d "$db" -Fc --no-owner --no-acl --exclude-table-data=public.dataset_database)
   if [[ "$COUNT_MODE" == snapshot ]]; then
     dump_args+=(--snapshot="$snap")
   fi
@@ -584,7 +645,8 @@ manifest = {
         "capacity_required_bytes": int(e["CAPNEED"]),
         "expected_in_scope": int(e["EXPECT"]),
     },
-    "dataset_database_data_excluded": e["ALLOWDD"] == "0",
+    "dataset_database_data_excluded": True,
+    "excluded_table_data": ["public.dataset_database"],
     "excluded_by_design": [x for x in []],
     "databases": [],
 }
@@ -597,6 +659,8 @@ for dbdir in sorted(meta_root.iterdir()):
         p = dbdir / fn
         return p.read_text() if p.exists() else default
     status = rd("status.txt", "unknown").strip() or "unknown"
+    tbl_lines = [l for l in rd("tables.txt").splitlines() if l]
+    has_dd = "dataset_database" in tbl_lines or "public.dataset_database" in tbl_lines
     entry = {
         "name": name,
         "classification": "in_scope",
@@ -606,8 +670,9 @@ for dbdir in sorted(meta_root.iterdir()):
         "dump_file": f"{name}.dump" if status == "ok" else None,
         "dump_bytes": int(rd("dump_bytes.txt", "0").strip() or 0) or None,
         "dump_sha256": (rd("dump_sha256.txt").strip() or None) or None,
-        "tables": [l for l in rd("tables.txt").splitlines() if l],
+        "tables": tbl_lines,
         "table_counts": {},
+        "excluded_table_data": ["public.dataset_database"] if has_dd else [],
         "vector_columns": [l for l in rd("vector_columns.tsv").splitlines() if l],
         "indexes": [l for l in rd("indexes.tsv").splitlines() if l],
         "extensions": [l for l in rd("extensions.tsv").splitlines() if l],
@@ -617,11 +682,18 @@ for dbdir in sorted(meta_root.iterdir()):
         parts = line.split("|")
         if len(parts) == 3 and parts[0] == "C":
             entry["table_counts"][parts[1]] = int(parts[2])
+    if has_dd:
+        cnt = entry["table_counts"].get("dataset_database", 0)
+        entry["coverage_loss"] = f"public.dataset_database row data excluded ({cnt} secret rows omitted; covered in sanitized main ledger mapping)"
     err = rd("error.tsv").strip()
     if err:
         code, msg = (err.split("|", 1) + [""])[:2]
         entry["error"] = {"code": code, "message": msg}
     manifest["databases"].append(entry)
+
+manifest["coverage_loss"] = [
+    d["coverage_loss"] for d in manifest["databases"] if d.get("coverage_loss")
+]
 
 excl_path = run_dir / "meta" / "excluded_by_design.tsv"
 if excl_path.exists():

@@ -153,11 +153,15 @@ dbs = man.get("databases", [])
 if len(dbs) != expected:
     problems.append(f"manifest lists {len(dbs)} databases, expected {expected}")
 facts = {"source": src, "count_mode": man.get("count_mode"),
-         "quiesce_attestation": man.get("quiesce_attestation"), "databases": []}
+         "quiesce_attestation": man.get("quiesce_attestation"),
+         "dataset_database_data_excluded": man.get("dataset_database_data_excluded", False),
+         "excluded_table_data": man.get("excluded_table_data", []), "databases": []}
 for e in dbs:
     name = e.get("name", "")
     row = dict(name=name, status=e.get("status"), tables=e.get("tables", []),
-               table_counts=e.get("table_counts", {}), vector_columns=e.get("vector_columns", []),
+               table_counts=e.get("table_counts", {}),
+               excluded_table_data=e.get("excluded_table_data", []),
+               vector_columns=e.get("vector_columns", []),
                indexes=e.get("indexes", []), extensions=e.get("extensions", []),
                dump_sha256=e.get("dump_sha256"), snapshot_id=e.get("snapshot_id"))
     dump = run_dir / f"{name}.dump"
@@ -339,13 +343,34 @@ for e in facts["databases"]:
         row["restored"] = True
         # 3. verify: exact per-table counts
         mism = []
+        coverage_loss = []
+        decl_excl = set(e.get("excluded_table_data", []))
+        for x in facts.get("excluded_table_data", []):
+            decl_excl.add(x)
+        if facts.get("dataset_database_data_excluded"):
+            decl_excl.add("dataset_database")
+            decl_excl.add("public.dataset_database")
+
+        def is_table_excluded(tbl):
+            return (tbl in decl_excl or
+                    f"public.{tbl}" in decl_excl or
+                    (tbl.startswith("public.") and tbl[7:] in decl_excl))
+
         for t in e["tables"]:
             got = psql(db, f'SELECT (count(*))::text FROM public."{t}"')
             actual = got[0] if got else "none"
             expected = str(e["table_counts"].get(t))
-            if actual != expected:
-                mism.append(f"{t}: manifest={expected} restored={actual}")
+            if is_table_excluded(t):
+                # restore expects 0 ONLY for declared exclusion
+                if actual != "0":
+                    mism.append(f"{t}: declared excluded table expected 0 rows, got {actual}")
+                else:
+                    coverage_loss.append({"database": db, "table": t, "original_rows": int(expected), "restored_rows": 0, "reason": "deliberately excluded table data"})
+            else:
+                if actual != expected:
+                    mism.append(f"{t}: manifest={expected} restored={actual}")
         row["counts_match"] = not mism
+        row["coverage_loss"] = coverage_loss
         row["problems"] += mism
         # 4. vector column metadata
         vec_sql = ("SELECT c.relname||'|'||a.attname||'|'||a.atttypmod FROM pg_attribute a "
@@ -382,6 +407,7 @@ summary = {
     "vector_match": sum(1 for r in results.values() if r["vector_match"]),
     "index_match": sum(1 for r in results.values() if r["index_match"]),
     "ext_match": sum(1 for r in results.values() if r["ext_match"]),
+    "coverage_loss": [cl for r in results.values() for cl in r.get("coverage_loss", [])],
     "results": results,
     "problems": problems,
     "status": "verified_disposable_restore" if not problems else "restore_verification_failed",
@@ -423,35 +449,55 @@ fi
 # Durable receipt: ALWAYS written (success and failure), no secrets.
 # ---------------------------------------------------------------------------
 RECEIPT="$RUN_DIR/restore-receipt.json"
-VERIFY_RC="$VERIFY_RC" RUN_TAG="$RUN_TAG" CONTAINER="$DISP_CONTAINER" VOLUME="$DISP_VOLUME" \
+DB_TOTAL="$DB_TOTAL" VERIFY_RC="$VERIFY_RC" RUN_TAG="$RUN_TAG" CONTAINER="$DISP_CONTAINER" VOLUME="$DISP_VOLUME" \
 IMAGE="$SRC_IMAGE" IMAGE_ID="$SRC_IMAGE_ID" PORT="$PG_PORT" python3 - "$RECEIPT" "$RESULTS" <<'PY'
 import datetime, json, os, sys
 from pathlib import Path
 
 receipt_p, results_p = sys.argv[1], sys.argv[2]
 e = os.environ
-summary = json.load(open(results_p))
-ok = e["VERIFY_RC"] == "0"
+summary = {}
+results_path = Path(results_p)
+if results_path.exists():
+    try:
+        summary = json.loads(results_path.read_text())
+    except Exception:
+        summary = {}
+
+if not isinstance(summary, dict) or not summary:
+    summary = {
+        "databases_total": int(e.get("DB_TOTAL", "0")),
+        "databases_restored": 0,
+        "counts_match": 0,
+        "vector_match": 0,
+        "index_match": 0,
+        "ext_match": 0,
+        "problems": ["verification driver crashed or exited without producing valid results"],
+        "coverage_loss": [],
+    }
+
+ok = (e.get("VERIFY_RC") == "0") and (summary.get("status") == "verified_disposable_restore")
 receipt = {
     "receipt_schema_version": 1,
     "tool": "cognee_vector_supplemental_restore_verify.sh",
     "verification_result": "verified_disposable_restore" if ok else "restore_verification_failed",
     "disposable": True,
     "never_touched_production": True,
-    "image": e["IMAGE"],
-    "image_id": e["IMAGE_ID"],
-    "container": e["CONTAINER"],
-    "volume": e["VOLUME"],
-    "loopback_port": int(e["PORT"]),
+    "image": e.get("IMAGE", ""),
+    "image_id": e.get("IMAGE_ID", ""),
+    "container": e.get("CONTAINER", ""),
+    "volume": e.get("VOLUME", ""),
+    "loopback_port": int(e.get("PORT", "0")),
     "auth": "trust_local_loopback_only_no_credentials",
     "cleanup": "resources_created_by_this_run_only_label_verified",
-    "databases_total": summary["databases_total"],
-    "databases_restored": summary["databases_restored"],
-    "counts_match": summary["counts_match"],
-    "vector_match": summary["vector_match"],
-    "index_match": summary["index_match"],
-    "ext_match": summary["ext_match"],
-    "problems": summary["problems"],
+    "databases_total": summary.get("databases_total", 0),
+    "databases_restored": summary.get("databases_restored", 0),
+    "counts_match": summary.get("counts_match", 0),
+    "vector_match": summary.get("vector_match", 0),
+    "index_match": summary.get("index_match", 0),
+    "ext_match": summary.get("ext_match", 0),
+    "coverage_loss": summary.get("coverage_loss", []),
+    "problems": summary.get("problems", []),
     "created_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
 }
 Path(receipt_p).write_text(json.dumps(receipt, indent=2) + "\n")
