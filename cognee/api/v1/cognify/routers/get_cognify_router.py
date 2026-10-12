@@ -112,11 +112,6 @@ class CognifyPayloadDTO(InDTO):
         ),
     )
     data_per_batch: int | None = Field(
-        default=20,
-        examples=[20],
-        description="Maximum number of data items to process concurrently within a dataset.",
-    )
-    data_per_batch: int | None = Field(
         default=None,
         description="Maximum number of data items to process concurrently in Cognify. Defaults to COGNEE_DATA_PER_BATCH.",
         examples=[1, 2, 4, 8],
@@ -165,7 +160,7 @@ def get_cognify_router() -> APIRouter:
           a size from the configured LLM and embedding limits.
         - **ontology_key** (Optional[List[str]]): Reference to one or more previously uploaded ontology files to use for knowledge graph construction.
         - **chunks_per_batch** (Optional[int]): Number of chunks to process per task batch in Cognify. Uses the pipeline default when omitted.
-        - **data_per_batch** (Optional[int]): Maximum number of data items to process concurrently within a dataset. Defaults to 20.
+        - **data_per_batch** (Optional[int]): Maximum number of data items to process concurrently in Cognify. Defaults to COGNEE_DATA_PER_BATCH when omitted.
 
         ## Response
         - **Blocking execution**: Complete pipeline run information with entity counts, processing duration, and success/failure status
