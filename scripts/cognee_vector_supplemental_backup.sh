@@ -361,15 +361,21 @@ session_open() { # $1=db
     CSP_PID=""
     return 1
   fi
-  CSP_OUT="${CSP[0]}"
-  CSP_IN="${CSP[1]}"
+  # Duplicate Bash's close-on-exec coprocess descriptors for subshell readers.
+  exec {CSP_OUT}<&"${CSP[0]}"
+  exec {CSP_IN}>&"${CSP[1]}"
 }
 
-session_send() { printf '%s\n' "$1" >&"${CSP_IN}" 2>/dev/null || return 1; }
+session_send() {
+  local sql="$1"
+  [[ "$sql" == \\* || "$sql" == *';' ]] || sql+=';'
+  printf '%s\n' "$sql" >&"${CSP_IN}" 2>/dev/null || return 1
+}
 
 session_read_until_var() { # $1=tag $2=varname
-  local tag="$1" varname="$2" line accum="" saw_eos=0
-  while IFS= read -r -t "$COUNT_TIMEOUT" line <&"${CSP_OUT}"; do
+  local tag="$1" varname="$2" line accum="" saw_eos=0 read_timeout="$COUNT_TIMEOUT"
+  case "$tag" in setup|begin|snap) read_timeout=8 ;; esac
+  while IFS= read -r -t "$read_timeout" line <&"${CSP_OUT}"; do
     if [[ "$line" == "${tag}-EOS" ]]; then
       saw_eos=1
       break
@@ -797,7 +803,14 @@ main() {
       log "skipping dump for ${name}: already classified error (${DB_ERRCODE[$name]})"
       continue
     fi
-    capture_one_db "$name" || log "ERROR captured-failed: ${name} (${DB_ERRCODE[$name]:-unknown})"
+    if ! capture_one_db "$name"; then
+      log "capture failed: ${name} (${DB_ERRCODE[$name]}: ${DB_ERRMSG[$name]})"
+      case "${DB_ERRCODE[$name]}" in
+        session_*|begin_failed|export_snapshot_failed)
+          log "global snapshot protocol failure; aborting remaining database captures"
+          break ;;
+      esac
+    fi
     # Refresh status bookkeeping after each DB.
     printf '%s\n' "${DB_STATUS[$name]}" >"$RUN_DIR/meta/$name/status.txt"
     [[ -n "${DB_SNAPSHOT_ID[$name]:-}" ]] && printf '%s\n' "${DB_SNAPSHOT_ID[$name]}" >"$RUN_DIR/meta/$name/snapshot_id.txt"
