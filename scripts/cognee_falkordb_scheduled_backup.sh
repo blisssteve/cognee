@@ -40,9 +40,16 @@ RECOVERY_FAILURE_SEEN=0
 declare -a WRITER_CONTAINERS=()
 declare -a STOPPED_CONTAINERS=()
 # --- Blocker 1: canonical Compose-declared Falkor volume identity ---
-EXPECTED_FALKOR_VOLUME="${EXPECTED_FALKOR_VOLUME:-cognee-main-recovery-falkor-data}"
-EXPECTED_FALKOR_COMPOSE_VOLUME="${EXPECTED_FALKOR_COMPOSE_VOLUME:-cognee-main-recovery-falkor-data}"
-EXPECTED_FALKOR_COMPOSE_PROJECT="${EXPECTED_FALKOR_COMPOSE_PROJECT:-cognee-main-recovery}"
+# Canonical Compose-declared Falkor volume identity, verified against the live
+# runtime: docker volume inspect cognee_falkordb_data reports Compose volume
+# falkordb_data in project cognee. This matches the Compose declaration
+# (falkordb_data:/var/lib/falkordb/data on the cognee-falkordb service) and the
+# values pinned by scripts/cognee_falkordb_backup_cron.sh. Do not relax these
+# exact-name and label comparisons: they are the safeguard that refuses to back
+# up a wrong, anonymous, or non-canonical volume.
+EXPECTED_FALKOR_VOLUME="${EXPECTED_FALKOR_VOLUME:-cognee_falkordb_data}"
+EXPECTED_FALKOR_COMPOSE_VOLUME="${EXPECTED_FALKOR_COMPOSE_VOLUME:-falkordb_data}"
+EXPECTED_FALKOR_COMPOSE_PROJECT="${EXPECTED_FALKOR_COMPOSE_PROJECT:-cognee}"
 # --- Blocker 9: explicit standalone Cognee worker allowlist (exact names) ---
 COGNEE_WORKER_ALLOWLIST="${COGNEE_WORKER_ALLOWLIST:-gray-street-cognify-worker}"
 # --- Blocker 10/8: bounded synchronous maintenance timeouts (seconds) ---
@@ -124,7 +131,8 @@ resolve_falkor_volume() {
   [[ "$type" == volume && -n "$name" && "$rw" == true ]] \
     || die "Falkor data path is not a writable named runtime volume"
   # Reject anonymous Docker volumes (64-hex content hashes) and require the canonical
-  # Compose-declared named volume (cognee-main-recovery-falkor-data) proven by labels.
+  # Compose-declared named volume (cognee_falkordb_data) proven by its Compose
+  # volume/project labels (falkordb_data / cognee).
   [[ "$name" =~ ^[0-9a-f]{64}$ ]] \
     && die "Falkor data path is an anonymous volume, not a named Compose volume"
   [[ "$name" == "$EXPECTED_FALKOR_VOLUME" ]] \

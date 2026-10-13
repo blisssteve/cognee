@@ -26,8 +26,12 @@ REPO = Path(__file__).resolve().parents[1]
 BACKUP = REPO / "scripts" / "cognee_falkordb_scheduled_backup.sh"
 RESTORE = REPO / "scripts" / "cognee_falkordb_restore_verify.sh"
 DRIVE = REPO / "scripts" / "cognee_backup_drive.py"
+CRON = REPO / "scripts" / "cognee_falkordb_backup_cron.sh"
+COMPOSE = REPO / "docker-compose.yml"
 
-CANONICAL_VOLUME = "cognee-main-recovery-falkor-data"
+CANONICAL_VOLUME = "cognee_falkordb_data"
+CANONICAL_COMPOSE_VOLUME = "falkordb_data"
+CANONICAL_COMPOSE_PROJECT = "cognee"
 SECRET_COLUMNS = {
     "vector_database_url",
     "graph_database_url",
@@ -389,7 +393,7 @@ docker() {{
     return 0
   fi
   if [[ "$1 $2" == "volume inspect" ]]; then
-  printf '{CANONICAL_VOLUME}|cognee-main-recovery\\n'
+    printf '{CANONICAL_COMPOSE_VOLUME}|{CANONICAL_COMPOSE_PROJECT}\\n'
     return 0
   fi
   return 0
@@ -471,6 +475,203 @@ printf '%s|%s\\n' "$FALKOR_VOLUME" "$FALKOR_VOLUME_SOURCE"
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), "runtime-falkor-volume|/data")
+
+    # --- Blocker 1: defaults must match the verified production identity ---
+    def test_defaults_match_verified_production_identity(self) -> None:
+        """The in-script defaults must equal the live Compose volume/project.
+
+        Guards against the stale cognee-main-recovery-* defaults ever being
+        reintroduced: they would make an unadorned run refuse the real volume.
+        """
+        defaults = self.run_bash(
+            f"""
+source {BACKUP!s}
+printf '%s|%s|%s\\n' \\
+  "$EXPECTED_FALKOR_VOLUME" \\
+  "$EXPECTED_FALKOR_COMPOSE_VOLUME" \\
+  "$EXPECTED_FALKOR_COMPOSE_PROJECT"
+"""
+        )
+        self.assertEqual(defaults.returncode, 0, defaults.stderr)
+        self.assertEqual(
+            defaults.stdout.strip(),
+            f"{CANONICAL_VOLUME}|{CANONICAL_COMPOSE_VOLUME}|{CANONICAL_COMPOSE_PROJECT}",
+        )
+        self.assertNotIn("cognee-main-recovery", BACKUP.read_text(encoding="utf-8"))
+
+    def test_defaults_agree_with_cron_wrapper(self) -> None:
+        """The cron wrapper pins the same identity, so defaults and cron cannot drift."""
+        cron = CRON.read_text(encoding="utf-8")
+        self.assertIn(f'EXPECTED_FALKOR_VOLUME="{CANONICAL_VOLUME}"', cron)
+        self.assertIn(f'EXPECTED_FALKOR_COMPOSE_VOLUME="{CANONICAL_COMPOSE_VOLUME}"', cron)
+        self.assertIn(f'EXPECTED_FALKOR_COMPOSE_PROJECT="{CANONICAL_COMPOSE_PROJECT}"', cron)
+
+    def test_defaults_agree_with_compose_declaration(self) -> None:
+        """The Compose file really declares the compose volume/project we default to."""
+        compose = COMPOSE.read_text(encoding="utf-8")
+        lines = compose.splitlines()
+
+        # The falkordb service mounts the Compose volume at the Falkor data path.
+        self.assertTrue(
+            any(
+                line.strip() == f"- {CANONICAL_COMPOSE_VOLUME}:/var/lib/falkordb/data"
+                for line in lines
+            ),
+            "Compose must mount the canonical volume at the Falkor data path",
+        )
+
+        # ...and the volume is declared as a top-level named volume (a bare
+        # "  <name>:" line under volumes:, not a "volumes:" service key and not
+        # a "- <name>:/path" mount entry).
+        declared = [
+            line
+            for line in lines
+            if line.strip() == f"{CANONICAL_COMPOSE_VOLUME}:" and line.startswith(" ")
+        ]
+        self.assertEqual(
+            len(declared),
+            1,
+            "the canonical compose volume must be declared exactly once at top level",
+        )
+
+        # The container that owns the mount must be the canonical falkordb service.
+        self.assertTrue(
+            any(line.strip() == "container_name: cognee-falkordb" for line in lines),
+            "Compose must declare the cognee-falkordb container",
+        )
+
+    def test_resolve_accepts_production_identity_via_defaults_only(self) -> None:
+        """No EXPECTED_FALKOR_* env set: defaults alone must accept the real volume.
+
+        This is the regression that the stale defaults would have failed.
+        """
+        proc = self.run_bash(
+            f"""
+run_env_minus_expectations() {{
+  unset EXPECTED_FALKOR_VOLUME EXPECTED_FALKOR_COMPOSE_VOLUME EXPECTED_FALKOR_COMPOSE_PROJECT
+  set -Eeuo pipefail
+  source {BACKUP!s}
+  docker() {{
+    if [[ "$1 $2" == "inspect -f" ]]; then
+      printf 'volume|{CANONICAL_VOLUME}|/var/lib/docker/volumes/cognee/_data|true\\n'
+      return 0
+    fi
+    if [[ "$1 $2" == "volume inspect" ]]; then
+      printf '{CANONICAL_COMPOSE_VOLUME}|{CANONICAL_COMPOSE_PROJECT}\\n'
+      return 0
+    fi
+    return 0
+  }}
+  resolve_falkor_volume
+  printf '%s|%s\\n' "$FALKOR_VOLUME" "$FALKOR_VOLUME_SOURCE"
+}}
+run_env_minus_expectations
+"""
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            proc.stdout.strip(),
+            f"{CANONICAL_VOLUME}|/var/lib/docker/volumes/cognee/_data",
+        )
+
+    def test_resolve_rejects_correct_volume_with_wrong_project_label(self) -> None:
+        """Right volume name but a wrong Compose project label must still be refused."""
+        proc = self.run_bash(
+            f"""
+source {BACKUP!s}
+docker() {{
+  if [[ "$1 $2" == "inspect -f" ]]; then
+    printf 'volume|{CANONICAL_VOLUME}|/var/lib/docker/volumes/cognee/_data|true\\n'
+    return 0
+  fi
+  if [[ "$1 $2" == "volume inspect" ]]; then
+    printf '{CANONICAL_COMPOSE_VOLUME}|cognee-main-recovery\\n'
+    return 0
+  fi
+  return 0
+}}
+resolve_falkor_volume
+"""
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("compose volume/project labels", proc.stderr.lower())
+
+    def test_resolve_rejects_correct_volume_with_wrong_compose_volume_label(self) -> None:
+        """Right volume name but a wrong Compose volume label must still be refused."""
+        proc = self.run_bash(
+            f"""
+source {BACKUP!s}
+docker() {{
+  if [[ "$1 $2" == "inspect -f" ]]; then
+    printf 'volume|{CANONICAL_VOLUME}|/var/lib/docker/volumes/cognee/_data|true\\n'
+    return 0
+  fi
+  if [[ "$1 $2" == "volume inspect" ]]; then
+    printf 'cognee-main-recovery-falkor-data|{CANONICAL_COMPOSE_PROJECT}\\n'
+    return 0
+  fi
+  return 0
+}}
+resolve_falkor_volume
+"""
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("compose volume/project labels", proc.stderr.lower())
+
+    def test_resolve_rejects_stale_recovery_volume(self) -> None:
+        """The old cognee-main-recovery-falkor-data volume must no longer be accepted."""
+        proc = self.run_bash(
+            f"""
+source {BACKUP!s}
+docker() {{
+  if [[ "$1 $2" == "inspect -f" ]]; then
+    printf 'volume|cognee-main-recovery-falkor-data|/var/lib/docker/volumes/rec/_data|true\\n'
+    return 0
+  fi
+  return 0
+}}
+resolve_falkor_volume
+"""
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertRegex(proc.stderr, r"not the canonical Compose-declared volume")
+
+    def test_resolve_rejects_readonly_named_volume(self) -> None:
+        """A correctly named volume mounted read-only is not a safe backup source."""
+        proc = self.run_bash(
+            f"""
+source {BACKUP!s}
+docker() {{
+  if [[ "$1 $2" == "inspect -f" ]]; then
+    printf 'volume|{CANONICAL_VOLUME}|/var/lib/docker/volumes/cognee/_data|false\\n'
+    return 0
+  fi
+  return 0
+}}
+resolve_falkor_volume
+"""
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("not a writable named runtime volume", proc.stderr.lower())
+
+    def test_resolve_rejects_anonymous_volume_named_like_canonical_case(self) -> None:
+        """Anonymous volume rejection stays ahead of any name/label comparison."""
+        anon = "0" * 64
+        proc = self.run_bash(
+            f"""
+source {BACKUP!s}
+docker() {{
+  if [[ "$1 $2" == "inspect -f" ]]; then
+    printf 'volume|{anon}|/var/lib/docker/volumes/anon/_data|true\\n'
+    return 0
+  fi
+  return 0
+}}
+resolve_falkor_volume
+"""
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("anonymous", proc.stderr.lower())
 
     # --- Blocker 9: writer scope allowlist ---
     def test_writer_detection_selects_allowlisted_and_rejects_substring_only(self) -> None:
