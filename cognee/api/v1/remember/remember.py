@@ -380,7 +380,7 @@ async def _remember_entry(
     entry,
     *,
     dataset_name: str,
-    dataset_id: UUID | None,
+    dataset_id: UUID | None = None,
     session_id: str | None,
     user,
     skill_improvement: dict[str, Any] | None = None,
@@ -525,37 +525,51 @@ async def _dispatch_session_entry(
     from uuid import UUID as _UUID
 
     from cognee.modules.data.methods.get_authorized_dataset import get_authorized_dataset
-    from cognee.modules.data.methods.get_authorized_dataset_by_name import (
-        get_authorized_dataset_by_name,
+    from cognee.modules.session_lifecycle.metrics import (
+        ensure_and_touch_session,
+        get_session_row,
     )
-    from cognee.modules.session_lifecycle.metrics import ensure_and_touch_session
+    from cognee.modules.users.exceptions import PermissionDeniedError
 
     resolved_dataset = None
     if dataset_id is not None:
+        # Explicit UUID identity: resolve write access strictly by id. A missing
+        # or unauthorized dataset raises before anything is cached, so no
+        # permission-less write can leak content into a session.
         ds = await get_authorized_dataset(user, dataset_id, "write")
         if ds is None:
-            raise ValueError(f"Dataset '{dataset_id}' was not found or is not writable")
+            raise PermissionDeniedError(
+                f"Dataset '{dataset_id}' was not found or is not writable"
+            )
         resolved_dataset = ds.id
         dataset_name = str(ds.name)
     else:
+        # Name path keeps the normal create-or-resolve semantics so an owner
+        # writing to a new name binds a fresh dataset. Rebinding an
+        # already-bound session to a different dataset is caught below.
         try:
-            ds = await get_authorized_dataset_by_name(dataset_name, user, "write")
-            if ds is not None:
-                resolved_dataset = ds.id
-                dataset_name = str(ds.name)
+            _, [ds] = await resolve_authorized_user_datasets(dataset_name, user)
+            resolved_dataset = ds.id
+            dataset_name = str(ds.name)
         except Exception:
             # Fall through with None — we still create the session row.
             logger.debug("Ignoring exception in _dispatch_session_entry", exc_info=True)
             resolved_dataset = None
 
-    try:
-        await ensure_and_touch_session(
-            session_id=session_id,
-            user_id=_UUID(user_id),
-            dataset_id=resolved_dataset,
-        )
-    except Exception as exc:
-        logger.debug("remember: pre-upsert session_record failed (%s)", exc, exc_info=True)
+    # Atomic upsert: it sets dataset_id only when the row's binding is still
+    # null, so a first-time session binds here and an existing session keeps
+    # its original dataset.
+    await ensure_and_touch_session(
+        session_id=session_id,
+        user_id=_UUID(user_id),
+        dataset_id=resolved_dataset,
+    )
+    # Re-read the persisted row and reject only when an existing binding
+    # conflicts with this write's dataset. A fresh session (row is None, or
+    # the row still has no dataset_id) is bound here for the first time.
+    row = await get_session_row(session_id=session_id, user_id=_UUID(user_id))
+    if row is not None and resolved_dataset is not None and row.dataset_id != resolved_dataset:
+        raise ValueError("Session is already bound to another dataset or cannot be bound")
 
     result = RememberResult(
         status="session_stored",
@@ -949,9 +963,11 @@ async def remember(
         data: The data to store (text, file paths, binary streams, etc.).
         dataset_name: Target dataset. Defaults to ``"main_dataset"``.
         dataset_id: UUID of an existing dataset to target directly. Takes
-            precedence over ``dataset_name``. Not supported for
-            ``MemorySource`` imports or typed ``MemoryEntry`` payloads,
-            which are dataset-name based.
+            precedence over ``dataset_name``. Typed ``MemoryEntry`` payloads
+            accept it too and require it for shared datasets; write access is
+            checked before anything is cached, and the session is bound to
+            that dataset. Not supported for ``MemorySource`` imports, which are
+            dataset-name based.
         session_id: Optional session ID. When set, stores data in the
             session cache instead of the permanent graph.
         chunk_size: Max tokens per chunk. Auto-calculated when *None*.
