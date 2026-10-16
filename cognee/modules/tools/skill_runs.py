@@ -72,7 +72,11 @@ async def remember_skill_run_entry(
     session_id: str | None,
     user=None,
 ) -> tuple[SkillRun, object]:
-    """Persist a dataset-scoped SkillRun from the remember() typed-entry path."""
+    """Persist a dataset-scoped SkillRun from the remember() typed-entry path.
+
+    An explicit ``dataset_id`` wins over ``dataset_name``; a name may create
+    the dataset, an id must already exist and be writable.
+    """
     await setup()
 
     if user is None:
