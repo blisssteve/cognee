@@ -324,16 +324,10 @@ class LiteLLMEmbeddingEngine(EmbeddingEngine):
                     elif routed_to_openrouter:
                         embedding_kwargs["encoding_format"] = "float"
 
-                    # Pass dimensions to native provider routes and OpenRouter, which
-                    # supports the parameter. Preserve local compatibility for other
-                    # custom endpoints that fix their own output size and may reject it.
-                    # NVIDIA NIM rejects the param outright, so it's omitted there too
-                    # (upstream NVIDIA NIM support).
-                    if (
-                        self.dimensions is not None
-                        and (not self.endpoint or routed_to_openrouter)
-                        and not self._uses_nvidia_nim
-                    ):
+                    # Pass dimensions to native provider routes; only NVIDIA NIM
+                    # rejects the param outright, so it's omitted there
+                    # (upstream standardized condition).
+                    if self.dimensions is not None and not self._uses_nvidia_nim:
                         embedding_kwargs["dimensions"] = self.dimensions
 
                     # NVIDIA NIM (and similar providers) require an input_type
