@@ -90,6 +90,10 @@ ENV DATA_ROOT_DIRECTORY=/cognee-storage/data
 # Add labels for API mode usage
 LABEL org.opencontainers.image.description="Cognee MCP Server with API mode support"
 
+# Ship the same patched Cognee core as the API image. The locked distribution
+# supplies dependencies; this overlay must not depend on a host source mount.
+COPY --chown=cognee:cognee ./cognee /app/.venv/lib/python3.12/site-packages/cognee
+
 USER cognee
 
 # Pre-install Kuzu/Ladybug's JSON extension at build time (network is available
