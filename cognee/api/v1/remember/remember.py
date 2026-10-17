@@ -645,7 +645,6 @@ async def _dispatch_session_entry(
         ensure_and_touch_session,
         get_session_row,
     )
-    from cognee.modules.users.exceptions import PermissionDeniedError
 
     # Every entry bumps the session's activity; the atomic upsert binds an unbound
     # session and preserves an existing binding. For a session that was unbound,

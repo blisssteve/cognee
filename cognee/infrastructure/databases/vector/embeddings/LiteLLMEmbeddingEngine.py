@@ -282,7 +282,13 @@ class LiteLLMEmbeddingEngine(EmbeddingEngine):
                     sanitized_text_input[start : start + self.batch_size]
                 )
                 vectors.extend(part)
-                total_tokens += getattr(part, "tokens", 0)
+                # EmbeddingResult.tokens raises ValueError when the provider did
+                # not report a count; treat that as 0 rather than aborting the
+                # reassembled batch.
+                try:
+                    total_tokens += part.tokens
+                except ValueError:
+                    pass
             return EmbeddingResult(vectors=vectors, tokens=total_tokens)
 
         try:

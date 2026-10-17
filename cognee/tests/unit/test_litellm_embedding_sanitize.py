@@ -603,3 +603,34 @@ async def test_client_side_refusal_of_the_format_gets_the_hint(monkeypatch):
 
     logged.assert_called_with(mod.ENCODING_FORMAT_HINT)
     assert aembedding.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_embed_text_enforces_configured_batch_size(monkeypatch):
+    """Local invariant: unbounded inputs are re-batched to the configured provider
+    batch size (Gemini rejects >100-item requests); reassembly preserves order and
+    sums per-part token counts across EmbeddingResult parts."""
+    monkeypatch.setenv("MOCK_EMBEDDING", "false")
+    engine = LiteLLMEmbeddingEngine(dimensions=3, batch_size=2, encoding_format="float")
+
+    calls = []
+
+    class _Resp:
+        def __init__(self, data):
+            self.data = data
+
+    async def fake_aembedding(**kwargs):
+        inputs = list(kwargs["input"])
+        calls.append(inputs)
+        assert len(inputs) <= 2
+        return _Resp([{"embedding": [float(len(value))] * 3} for value in inputs])
+
+    import cognee.infrastructure.databases.vector.embeddings.LiteLLMEmbeddingEngine as mod
+
+    monkeypatch.setattr(mod.litellm, "aembedding", fake_aembedding)
+
+    inputs = ["a", "bb", "ccc", "dddd", "eeeee"]
+    result = await engine.embed_text(inputs)
+
+    assert [len(call) for call in calls] == [2, 2, 1]
+    assert result == [[1.0] * 3, [2.0] * 3, [3.0] * 3, [4.0] * 3, [5.0] * 3]
