@@ -28,7 +28,7 @@ RETURNS_FULL_PROMPT = {
     SearchType.GRAPH_COMPLETION_DECOMPOSITION,
     SearchType.HYBRID_COMPLETION,
     SearchType.RAG_COMPLETION,
-    SearchType.TRIPLET_COMPLETION,  # deprecated; runs as GRAPH_COMPLETION
+    SearchType.TRIPLET_COMPLETION,
     SearchType.TEMPORAL,
     # The query or the reading happens during retrieval; the answer is one prompt from
     # the pair, over the result.
@@ -64,8 +64,7 @@ def test_every_search_type_has_a_pinned_only_context_contract():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search_type", CONSTRUCTIBLE, ids=lambda s: s.name)
-async def test_registered_retriever_matches_the_pinned_contract(search_type, monkeypatch):
-    monkeypatch.setenv("ALLOW_CYPHER_QUERY", "true")
+async def test_registered_retriever_matches_the_pinned_contract(search_type):
     retriever = await get_search_type_retriever_instance(
         search_type,
         query_text="q",

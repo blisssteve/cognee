@@ -22,12 +22,6 @@ export default function getBrainGraph(
   instance: CogneeInstance,
   datasetId: string,
 ): Promise<VisualizationPayload> {
-  // Session events come from getLiveEvents/the websocket, not this fetch, so
-  // the server is told not to collect them.
-  const params = new URLSearchParams({
-    dataset_id: datasetId,
-    max_nodes: String(MAX_NODES),
-    include_session_events: "false",
-  });
+  const params = new URLSearchParams({ dataset_id: datasetId, max_nodes: String(MAX_NODES) });
   return instance.fetch(`/v1/visualize/json?${params.toString()}`).then((response) => response.json());
 }

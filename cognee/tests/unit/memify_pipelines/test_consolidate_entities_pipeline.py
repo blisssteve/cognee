@@ -141,6 +141,7 @@ async def test_detect_name_match_groups_punctuation_variants():
     assert separate["clusters"] == []
 
 
+@pytest.mark.asyncio
 async def test_detect_exact_only_skips_embeddings_and_clusters_by_name():
     """exact_only must produce the same name-equality clusters without any
     embedding call — the fix for the 79,924-name OOM on the canonical graph."""
@@ -283,7 +284,6 @@ async def test_detect_reuse_cached_embeddings_empty_cache_embeds_all():
     assert result["clusters"] == []  # orthogonal vectors below threshold
 
 
-@pytest.mark.asyncio
 @pytest.mark.asyncio
 async def test_detect_allow_cross_type_controls_cross_type_merge():
     # Two cosine-similar names that belong to DIFFERENT EntityTypes.
@@ -597,9 +597,7 @@ async def test_pipeline_wires_memify_tasks_and_config():
             f"{module}.get_authorized_existing_datasets",
             new=AsyncMock(return_value=[dataset]),
         ),
-        patch(
-            f"{module}.run_memify_tasks", new=AsyncMock(return_value={"status": "ok"})
-        ) as memify_mock,
+        patch(f"{module}.memify", new=AsyncMock(return_value={"status": "ok"})) as memify_mock,
     ):
         result = await consolidate_entities_pipeline(
             similarity_threshold=0.9, dry_run=True, top_k=5, protect_node_types=["City"]
@@ -627,3 +625,27 @@ async def test_pipeline_wires_memify_tasks_and_config():
     assert detect_config["protect_node_types"] == ["City"]
     # detect and merge receive the same config object.
     assert merge_config == detect_config
+
+
+@pytest.mark.asyncio
+async def test_pipeline_wires_exact_only_through_to_tasks():
+    user = MagicMock()
+    user.id = "u1"
+    dataset = SimpleNamespace(id="ds-1", owner_id="owner-1", name="main_dataset")
+
+    module = "cognee.memify_pipelines.consolidate_entities"
+    with (
+        patch(f"{module}.get_default_user", new=AsyncMock(return_value=user)),
+        patch(
+            f"{module}.get_authorized_existing_datasets",
+            new=AsyncMock(return_value=[dataset]),
+        ),
+        patch(f"{module}.memify", new=AsyncMock(return_value={"status": "ok"})) as memify_mock,
+    ):
+        await consolidate_entities_pipeline(exact_only=True, reuse_cached_embeddings=True)
+
+    kwargs = memify_mock.call_args.kwargs
+    detect_config = kwargs["extraction_tasks"][0].default_params["kwargs"]["config"]
+    assert detect_config["exact_only"] is True
+    assert detect_config["reuse_cached_embeddings"] is True
+    assert kwargs["enrichment_tasks"][0].default_params["kwargs"]["config"] == detect_config

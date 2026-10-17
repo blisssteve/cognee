@@ -8,7 +8,6 @@ from cognee.infrastructure.databases.vector.embeddings.config import EmbeddingCo
 from cognee.infrastructure.llm.config import LLMConfig
 from cognee.infrastructure.locks import get_dataset_lock, held_datasets
 from cognee.modules.data.methods.get_dataset_data import get_dataset_data
-from cognee.modules.data.methods.get_selected_dataset_data import get_selected_dataset_data
 from cognee.modules.data.models import Data, Dataset
 from cognee.modules.pipelines.layers import validate_pipeline_tasks
 from cognee.modules.pipelines.layers.resolve_authorized_user_datasets import (
@@ -179,12 +178,7 @@ async def run_pipeline_per_dataset(
     # the per-dataset lock (normal case) or directly (re-entrant case below).
     async def _run_body():
         implicit_dataset_run = data is None
-        # Read under the dataset lock, so the run sees each selected row as it is now.
-        body_data = (
-            await get_selected_dataset_data(dataset.id, data)
-            if data
-            else await get_dataset_data(dataset_id=dataset.id)
-        )
+        body_data = data if data else await get_dataset_data(dataset_id=dataset.id)
 
         if implicit_dataset_run and incremental_loading:
             body_data, skipped_completed, skipped_errored = _filter_incremental_data_to_process(
