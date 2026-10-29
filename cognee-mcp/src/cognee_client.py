@@ -925,6 +925,7 @@ class CogneeClient:
         top_k: int = 15,
         scope: list[str] | str | None = None,
         code_query: dict | None = None,
+        include_references: bool = False,
     ) -> Any:
         """Search memory via recall() with auto-routing and session awareness."""
         if not system_prompt:
@@ -956,6 +957,8 @@ class CogneeClient:
                 payload["scope"] = scope
             if code_query is not None:
                 payload["code_query"] = code_query
+            if include_references:
+                payload["include_references"] = True
             response = await self.client.post(endpoint, json=payload, headers=self._get_headers())
             response.raise_for_status()
             return response.json()
@@ -976,6 +979,8 @@ class CogneeClient:
                     kwargs["scope"] = scope
                 if code_query is not None:
                     kwargs["code_query"] = code_query
+                if include_references:
+                    kwargs["include_references"] = True
                 return await self.cognee.recall(query_text=query_text, **kwargs)
 
     async def forget(
@@ -984,12 +989,14 @@ class CogneeClient:
         everything: bool = False,
         data_id: UUID | None = None,
         dataset_id: UUID | None = None,
+        clean_history: bool = False,
     ) -> dict[str, Any]:
         """Delete data via forget().
 
         Mirrors cognee.forget()'s targeting options rather than a subset of
-        them: whole-dataset (by name or id), a single data item, or
-        everything.
+        them: whole-dataset (by name or id), a single data item, everything,
+        or the caller's own search history (``clean_history``, alone or with
+        a target).
         """
         if self.use_api:
             endpoint = f"{self.api_url}/api/v1/forget"
@@ -1000,6 +1007,8 @@ class CogneeClient:
                 payload["data_id"] = str(data_id)
             if dataset_id:
                 payload["dataset_id"] = str(dataset_id)
+            if clean_history:
+                payload["clean_history"] = True
             response = await self.client.post(endpoint, json=payload, headers=self._get_headers())
             response.raise_for_status()
             return response.json()
@@ -1010,6 +1019,7 @@ class CogneeClient:
                     everything=everything,
                     data_id=data_id,
                     dataset_id=dataset_id,
+                    clean_history=clean_history,
                 )
 
     async def improve(
