@@ -12,6 +12,10 @@ Formats:
 - ``cypher`` — MERGE script loadable into any Neo4j-compatible database
 """
 
+import pickle
+import shutil
+import sqlite3
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -186,7 +190,7 @@ def _header_kwargs(properties: dict, node_id, *, default_origin: bool = True) ->
     return header
 
 
-def _write_cogx_batch(writer, nodes, edges) -> None:
+def _write_cogx_batch(writer, nodes, edges, topology=None) -> None:
     """Write a bounded batch; topology-derived metadata is batch-local."""
     node_types = {str(node_id): (properties or {}).get("type") for node_id, properties in nodes}
     entity_names = {
@@ -206,6 +210,9 @@ def _write_cogx_batch(writer, nodes, edges) -> None:
             chunks_of_entity.setdefault(target, []).append(source)
         elif relationship == "contradicts":
             contradicted.update((source, target))
+
+    if topology is not None:
+        entity_names, entities_in_chunk, chunks_of_entity, contradicted = topology
 
     def confidence_for(node_id: str, header: dict) -> COGXConfidence | None:
         if header.get("confidence") is not None:
@@ -331,6 +338,11 @@ def _write_cogx(
         _write_cogx_batch(writer, nodes, edges)
 
 
+# Bound each batch and each topology-derived header; fail explicitly on overflow.
+_COGX_MAX_TOPOLOGY = 10000
+_COGX_MAX_BATCH = 10000
+
+
 async def _stream_graph_to_cogx(
     graph_engine,
     destination: Path,
@@ -338,32 +350,108 @@ async def _stream_graph_to_cogx(
     embedding_model: str | None,
     migration_revision: str | None,
 ) -> tuple[int, int]:
-    """Stream the graph into a COGX archive one bounded batch at a time.
+    """Traverse once, spool privately, then join topology in input order on disk."""
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".cogx-export-", dir=destination.parent) as temp:
+        temp = Path(temp)
+        stage = temp / "archive"
+        if destination.exists():
+            if not destination.is_dir() or destination.is_symlink():
+                raise ValueError("COGX destination must be a directory, not a symlink")
+            shutil.copytree(destination, stage, symlinks=True)
+        db = sqlite3.connect(temp / "spool.sqlite")
+        try:
+            db.executescript("""
+                PRAGMA temp_store=FILE;
+                CREATE TABLE nodes (seq INTEGER PRIMARY KEY, id TEXT, data BLOB);
+                CREATE TABLE edges (seq INTEGER PRIMARY KEY, source TEXT, target TEXT,
+                                    relationship TEXT, data BLOB);
+                CREATE INDEX node_id ON nodes(id, seq);
+                CREATE INDEX edge_source ON edges(source, relationship, seq);
+                CREATE INDEX edge_target ON edges(target, relationship, seq);
+            """)
+            count_nodes = count_edges = 0
+            async for nodes, edges in graph_engine.stream_graph_data():
+                if len(nodes) > _COGX_MAX_BATCH or len(edges) > _COGX_MAX_BATCH:
+                    raise ValueError("COGX graph stream batch exceeds bounded limit")
+                for node in nodes:
+                    db.execute(
+                        "INSERT INTO nodes(id,data) VALUES (?,?)",
+                        (str(node[0]), pickle.dumps(node)),
+                    )
+                    count_nodes += 1
+                for edge in edges:
+                    if edge[2] == "SELF" and edge[0] == edge[1]:
+                        continue
+                    db.execute(
+                        "INSERT INTO edges(source,target,relationship,data) VALUES (?,?,?,?)",
+                        (str(edge[0]), str(edge[1]), edge[2], pickle.dumps(edge)),
+                    )
+                    count_edges += 1
+            db.commit()
 
-    Each ``stream_graph_data()`` batch is written to the archive before the
-    next is fetched, so the full graph is never held in memory and — on
-    backends whose ``get_graph_data()`` is a single unbounded query — no one
-    query has to scan the whole graph. Returns ``(num_nodes, num_edges)`` for
-    the ``ExportResult`` / manifest counts.
+            def node_props(node_id):
+                row = db.execute(
+                    "SELECT data FROM nodes WHERE id=? ORDER BY seq DESC LIMIT 1", (node_id,)
+                ).fetchone()
+                return (pickle.loads(row[0])[1] or {}) if row else {}
 
-    Ladybug's ``get_graph_data()`` synthesizes ``SELF`` self-loops on edgeless
-    graphs; they are filtered here, per batch, exactly as the non-streaming
-    path does.
-    """
-    with COGXArchiveWriter(destination, source_system="cognee") as writer:
-        writer.add_note(f"Exported from Cognee dataset {dataset_name!r}.")
-        writer.embedding_model = embedding_model
-        writer.migration_revision = migration_revision
-        writer.coverage = dict(COGX_EXPORT_COVERAGE)
-        writer.add_note("Topology-derived headers may be incomplete across streamed batches.")
-        num_nodes = 0
-        num_edges = 0
-        async for nodes, edges in graph_engine.stream_graph_data():
-            edges = [edge for edge in edges if not (edge[2] == "SELF" and edge[0] == edge[1])]
-            _write_cogx_batch(writer, nodes, edges)
-            num_nodes += len(nodes)
-            num_edges += len(edges)
-        return num_nodes, num_edges
+            def bounded(query, params):
+                rows = db.execute(query + " LIMIT ?", (*params, _COGX_MAX_TOPOLOGY + 1)).fetchall()
+                if len(rows) > _COGX_MAX_TOPOLOGY:
+                    raise ValueError("COGX topology degree exceeds bounded limit")
+                return rows
+
+            def topology(ids):
+                names, in_chunk, of_entity, contradicted = {}, {}, {}, set()
+                for node_id in set(ids):
+                    if db.execute(
+                        "SELECT 1 FROM edges WHERE source=? AND relationship='contradicts' "
+                        "UNION ALL SELECT 1 FROM edges WHERE target=? AND relationship='contradicts' LIMIT 1",
+                        (node_id, node_id),
+                    ).fetchone():
+                        contradicted.add(node_id)
+                    for (source,) in bounded(
+                        "SELECT source FROM edges WHERE target=? AND relationship='contains' ORDER BY seq",
+                        (node_id,),
+                    ):
+                        if node_props(source).get("type") == "DocumentChunk":
+                            of_entity.setdefault(node_id, []).append(source)
+                    if node_props(node_id).get("type") == "DocumentChunk":
+                        for (target,) in bounded(
+                            "SELECT target FROM edges WHERE source=? AND relationship='contains' ORDER BY seq",
+                            (node_id,),
+                        ):
+                            in_chunk.setdefault(node_id, []).append(target)
+                            props = node_props(target)
+                            if props.get("type") == "Entity" and props.get("name"):
+                                names[target] = props["name"]
+                return names, in_chunk, of_entity, contradicted
+
+            with COGXArchiveWriter(stage, source_system="cognee") as writer:
+                writer.add_note(f"Exported from Cognee dataset {dataset_name!r}.")
+                writer.embedding_model = embedding_model
+                writer.migration_revision = migration_revision
+                writer.coverage = dict(COGX_EXPORT_COVERAGE)
+                for (data,) in db.execute("SELECT data FROM nodes ORDER BY seq"):
+                    node = pickle.loads(data)
+                    _write_cogx_batch(writer, [node], [], topology([str(node[0])]))
+                for (data,) in db.execute("SELECT data FROM edges ORDER BY seq"):
+                    edge = pickle.loads(data)
+                    _write_cogx_batch(writer, [], [edge], topology([str(edge[0]), str(edge[1])]))
+            backup = temp / "previous"
+            if destination.exists():
+                destination.rename(backup)
+            try:
+                stage.rename(destination)
+            except BaseException:
+                if backup.exists():
+                    backup.rename(destination)
+                raise
+            return count_nodes, count_edges
+        finally:
+            db.close()
 
 
 async def export_dataset(
