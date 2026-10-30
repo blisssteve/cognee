@@ -73,6 +73,7 @@ patches
 !patches/
 patches/*
 !patches/patch_adapter.py
+!patches/cognee_community_hybrid_adapter_falkor-0.4.0-py3-none-any.whl
 pipelines
 plugins
 scripts

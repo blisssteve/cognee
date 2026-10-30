@@ -92,8 +92,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # kwargs (source_ref_key/pipeline_run_id) patch_adapter.py block 5 widened.
 # If PyPI later publishes a fixed-metadata release, prefer it and drop this.
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
-RUN uv pip install --python /app/.venv/bin/python --no-deps \
-      "cognee-community-hybrid-adapter-falkor==0.4.0"
+COPY patches/cognee_community_hybrid_adapter_falkor-0.4.0-py3-none-any.whl /tmp/falkor-wheel/
+RUN echo '99324b2ea8373968053b2d33e82c10730e2d480205e51938b0f97bd222e6c62b  /tmp/falkor-wheel/cognee_community_hybrid_adapter_falkor-0.4.0-py3-none-any.whl' | sha256sum -c - \
+    && uv pip install --python /app/.venv/bin/python --no-deps /tmp/falkor-wheel/*.whl \
+    && rm -r /tmp/falkor-wheel
 
 # Bake in the GLiNER runtime (keyless graph extraction): CPU-only torch from
 # the PyTorch index plus the gliner extra, so a container never installs it at
