@@ -25,6 +25,57 @@ path = pathlib.Path(mod.__file__)
 text = path.read_text()
 changed = False
 
+# Cognee 1.6.6 resolution reads request nodes only. Keep the 0.4.0 filter
+# predicates and default edge behavior, but never issue an edge query when
+# include_edges=False, including the unfiltered/empty-values fallback.
+_filtered_start = text.find("    async def get_filtered_graph_data(")
+if _filtered_start < 0:
+    raise RuntimeError("Falkor adapter is missing get_filtered_graph_data")
+_filtered_end = text.find("\n    async def ", _filtered_start + 1)
+if _filtered_end < 0:
+    raise RuntimeError("Cannot locate end of get_filtered_graph_data")
+_filtered = text[_filtered_start:_filtered_end]
+_old_sig = "self, attribute_filters: list[dict[str, list[str | int]]]\n    )"
+_new_sig = "self, attribute_filters: list[dict[str, list[str | int]]], *, include_edges: bool = True\n    )"
+if _old_sig in _filtered:
+    _filtered = _filtered.replace(_old_sig, _new_sig, 1)
+    _fallback = "return await self.get_graph_data()"
+    if _filtered.count(_fallback) != 2:
+        raise RuntimeError("Unexpected filtered graph fallback shape")
+    _filtered = _filtered.replace(_fallback, "return await self._filtered_graph_unfiltered(include_edges)")
+    _old_gather = """        result_nodes, result_edges = await asyncio.gather(
+            self.query(query_nodes, params),
+            self.query(query_edges, params),
+        )"""
+    _new_gather = """        if include_edges:
+            result_nodes, result_edges = await asyncio.gather(
+                self.query(query_nodes, params),
+                self.query(query_edges, params),
+            )
+        else:
+            result_nodes = await self.query(query_nodes, params)
+            result_edges = None"""
+    if _old_gather not in _filtered:
+        raise RuntimeError("Unexpected filtered graph query shape")
+    _filtered = _filtered.replace(_old_gather, _new_gather, 1)
+    _filtered = _filtered.replace("for record in result_edges.result_set or []:", "for record in (result_edges.result_set or []) if result_edges is not None else []:", 1)
+    _helper = '''    async def _filtered_graph_unfiltered(self, include_edges: bool):
+        if include_edges:
+            return await self.get_graph_data()
+        result = await self.query(
+            "MATCH (n) RETURN n.id AS id, properties(n) AS properties", {}
+        )
+        return [(str(row[0]), row[1] if isinstance(row[1], dict) else {})
+                for row in result.result_set or []], []
+
+'''
+    if "    async def _filtered_graph_unfiltered(" in text:
+        raise RuntimeError("Unexpected existing unfiltered helper")
+    text = text[:_filtered_start] + _helper + _filtered + text[_filtered_end:]
+    changed = True
+elif _new_sig not in _filtered or "self._filtered_graph_unfiltered(include_edges)" not in _filtered:
+    raise RuntimeError("Unexpected get_filtered_graph_data implementation")
+
 # Add 'import os' if not already present.
 if "import os" not in text:
     text = text.replace("import asyncio", "import asyncio\nimport os", 1)
