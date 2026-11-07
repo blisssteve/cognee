@@ -1,20 +1,13 @@
-# Build outputs / package artifacts
-bin
-dist
-*.egg-info
-.eggs
-build
-
-# Large source areas not required by Dockerfile COPYs
-docs
-evals
+# Common non-distribution files
 tests
+test
 tools
 assets
 notebooks
 examples
 veterinary
 cognee-frontend
+cognee-connectors
 opencode-cognee
 gemini-cognee
 cognee-starter-kit
@@ -94,6 +87,4 @@ unbridged_sessions_audit*.tsv
 
 # Required build inputs remain included by default:
 # README.md, pyproject.toml, uv.lock, entrypoint.sh, alembic/, cognee/,
-# distributed/, cognee_db_workers/, kuzu/, and cognee-mcp/.
-# Avoid broad negation rules here; they can accidentally re-include nested
-# node_modules, __pycache__, logs, or runtime data after earlier exclusions.
+# distributed/, cognee_db_workers/, and patches/
