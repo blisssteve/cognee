@@ -80,13 +80,23 @@ class SourceProvenanceTests(unittest.TestCase):
         self.assertIn(".env", ignore)
         self.assertIn(".env.*", ignore)
 
-    def test_mcp_gate_checks_overlay_before_import(self):
+    def test_mcp_clean_install_and_gate_before_import(self):
         dockerfile = (ROOT / "cognee-mcp/Dockerfile").read_text()
-        overlay = dockerfile.index("COPY --chown=cognee:cognee ./cognee /app/.venv/lib/python3.12/site-packages/cognee")
-        gate = dockerfile.index("RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py")
+        install = dockerfile.index("uv pip install --python /app/.venv/bin/python --no-cache --reinstall --no-deps /app/cognee-core")
+        self.assertNotIn("COPY --chown=cognee:cognee ./cognee /app/.venv/lib/python3.12/site-packages/cognee", dockerfile)
+        gate = dockerfile.index("RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /tmp/cognee-build-source --version 1.6.7")
         imported = dockerfile.index("from cognee_db_workers._kuzu_helpers import")
-        self.assertLess(overlay, gate)
+        self.assertLess(install, gate)
         self.assertLess(gate, imported)
+
+    def test_leftover_package_files_rejected(self):
+        # Rationale: copying source files over an existing PyPI wheel installation
+        # leaves behind extraneous files (e.g. tests/*.py or removed modules) that fail
+        # source provenance verification. A clean reinstall without leftover files is required.
+        (self.installed / "tests").mkdir(parents=True)
+        (self.installed / "tests/leftover_test.py").write_text("# leftover from PyPI wheel\n")
+        with self.assertRaisesRegex(ValueError, "unexpected installed Python files"):
+            GATE.verify(self.source, "1.6.7")
 
 
 if __name__ == "__main__":

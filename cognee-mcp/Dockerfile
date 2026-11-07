@@ -40,6 +40,14 @@ COPY ./cognee_db_workers /app/cognee_db_workers
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable
 
+# Install local cognee core cleanly into the venv to replace the PyPI wheel without leftover files
+COPY pyproject.toml README.md /app/cognee-core/
+COPY ./cognee /app/cognee-core/cognee
+COPY ./kuzu /app/cognee-core/kuzu
+COPY ./cognee_db_workers /app/cognee-core/cognee_db_workers
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --python /app/.venv/bin/python --no-cache --reinstall --no-deps /app/cognee-core
+
 FROM python:3.12-slim-bookworm@sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254
 
 # git: remote repository URLs are shallow-cloned at runtime by the code-graph
@@ -94,9 +102,7 @@ ENV DATA_ROOT_DIRECTORY=/cognee-storage/data
 # Add labels for API mode usage
 LABEL org.opencontainers.image.description="Cognee MCP Server with API mode support"
 
-# Ship the same patched Cognee core as the API image. The locked distribution
-# supplies dependencies; this overlay must not depend on a host source mount.
-COPY --chown=cognee:cognee ./cognee /app/.venv/lib/python3.12/site-packages/cognee
+# Verify that installed cognee source matches the local build context exactly
 COPY ./cognee /tmp/cognee-build-source
 COPY patches/verify_installed_cognee.py /tmp/verify_installed_cognee.py
 RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /tmp/cognee-build-source --version 1.6.7
