@@ -72,6 +72,14 @@ class SourceProvenanceTests(unittest.TestCase):
         self.assertEqual(len(syncs), 2)
         self.assertTrue(all("--frozen" in line and "--extra tracing" in line for line in syncs))
 
+    def test_verifier_is_explicitly_allowed_in_build_context(self):
+        ignore = (ROOT / ".dockerignore").read_text().splitlines()
+        self.assertIn("patches/*", ignore)
+        self.assertIn("!patches/verify_installed_cognee.py", ignore)
+        self.assertGreater(ignore.index("!patches/verify_installed_cognee.py"), ignore.index("patches/*"))
+        self.assertIn(".env", ignore)
+        self.assertIn(".env.*", ignore)
+
     def test_mcp_gate_checks_overlay_before_import(self):
         dockerfile = (ROOT / "cognee-mcp/Dockerfile").read_text()
         overlay = dockerfile.index("COPY --chown=cognee:cognee ./cognee /app/.venv/lib/python3.12/site-packages/cognee")
