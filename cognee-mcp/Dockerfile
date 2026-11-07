@@ -97,6 +97,9 @@ LABEL org.opencontainers.image.description="Cognee MCP Server with API mode supp
 # Ship the same patched Cognee core as the API image. The locked distribution
 # supplies dependencies; this overlay must not depend on a host source mount.
 COPY --chown=cognee:cognee ./cognee /app/.venv/lib/python3.12/site-packages/cognee
+COPY ./cognee /tmp/cognee-build-source
+COPY patches/verify_installed_cognee.py /tmp/verify_installed_cognee.py
+RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /tmp/cognee-build-source --version 1.6.7
 
 USER cognee
 

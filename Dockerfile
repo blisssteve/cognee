@@ -83,7 +83,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     for extra in ${COGNEE_EXTRAS}; do \
         set -- "$@" --extra "$extra"; \
     done; \
-    uv sync "$@" --extra debug --extra aws --extra api --extra postgres --extra neo4j --extra llama-index --extra dlt --extra ollama --extra mistral --extra groq --extra anthropic --extra instructor --frozen --no-dev --no-editable
+    uv sync "$@" --extra debug --extra aws --extra api --extra postgres --extra neo4j --extra llama-index --extra dlt --extra ollama --extra mistral --extra groq --extra anthropic --extra instructor --extra tracing --frozen --no-dev --no-editable
+
+# Rebuild the local project without reusing a same-version cached wheel. Keep
+# dependency resolution frozen above and install only this checkout here.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --python /app/.venv/bin/python --no-cache --reinstall --no-deps /app
+COPY patches/verify_installed_cognee.py /tmp/verify_installed_cognee.py
+RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /app/cognee --version 1.6.7
 
 # FalkorDB community adapter 0.4.0: adopt upstream, but install --no-deps.
 # 0.4.0's metadata pins cognee==1.4.2 (circular for this self-hosted source
@@ -103,6 +110,7 @@ RUN echo '99324b2ea8373968053b2d33e82c10730e2d480205e51938b0f97bd222e6c62b  /tmp
 # present in the lockfile.
 RUN --mount=type=cache,target=/root/.cache/uv \
     /app/.venv/bin/python -m cognee.tasks.graph.gliner_demo.install
+RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /app/cognee --version 1.6.7
 
 # Apply local compatibility fixes to the separately released FalkorDB adapter
 # (now on top of 0.4.0; blocks 0.4.0 already carries degrade to no-ops).
