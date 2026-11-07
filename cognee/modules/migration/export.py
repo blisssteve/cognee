@@ -12,6 +12,7 @@ Formats:
 - ``cypher`` — MERGE script loadable into any Neo4j-compatible database
 """
 
+import json
 import pickle
 import shutil
 import sqlite3
@@ -31,13 +32,15 @@ from cognee.modules.migration.cogx import (
     COGXEvidence,
     COGXFact,
     COGXOrigin,
-    header_from_properties,
+    header_from_graph_properties,
+    parse_omp_header,
     parse_timestamp,
     write_social_layer,
 )
 from cognee.modules.migration.formats import write_cypher, write_graphml, write_json
 from cognee.modules.migration.snapshot import GraphSnapshot, build_snapshot
 from cognee.shared.logging_utils import get_logger
+from cognee.shared.pipeline_names import COGNIFY_PIPELINE_NAME
 
 logger = get_logger("migration.export")
 
@@ -146,31 +149,37 @@ async def _stored_migration_revision(dataset_id) -> str | None:
 # What the cognee exporter can state for each OMP header field. Declared in
 # the manifest so an importer never mistakes an absent field for a negative.
 COGX_EXPORT_COVERAGE = {
-    "origin": "cognee node ids; an earlier origin on the node is kept",
+    "origin": "the origin a memory was imported with (a chunk takes its document's); otherwise the cognee node or edge id",
     "content_hash": "sha256 of each record body",
-    "subject": "entities linked to a chunk by contains edges; entity records name themselves",
+    "subject": "names of the entities a chunk contains, or a fact's endpoints; entity records name themselves",
     "semantic_kind": "node property only; no classification is performed",
     "validity": "valid_from/valid_to and invalidated_by read from node and edge properties when present",
-    "evidence": "derived: the chunks whose contains edges reach the record; no source spans",
-    "confidence": "score from the edge confidence property; contradicted for endpoints of contradicts edges; otherwise not stated",
+    "evidence": "facts: the chunks the edge evidence records (inferred if extracted, observed if structural); entities: the chunks containing them; no source spans",
+    "confidence": "facts: the conflict review verdict (contradicted, corrected, confirmed) with the edge's confidence score; otherwise as imported, or the score alone",
     "version": "DataPoint version from node properties",
     "content_type": "text/plain for every body; documents keep their mime type",
     "checksum": "sha256 over each exported record, header and body",
     "tags": "node property only",
-    "contributors": "pipeline, task and user stamps on the node (source_pipeline, source_task, source_user)",
-    "accountable": "the user stamped on the node (source_user); otherwise not stated",
-    "ai_involvement": "full for extracted entities and facts; none for source chunks",
+    "contributors": "pipeline, task and user stamps on the node (source_pipeline, source_task, source_user); the user's kind is human or agent",
+    "accountable": "the stamped user, or the owner of a stamped agent; otherwise not stated",
+    "ai_involvement": "entities: full if cognify extracted them; chunks: none; facts: from their recorded evidence; otherwise as imported or not stated",
 }
 
 
-def _contributors(properties: dict, *, extracted: bool) -> dict:
-    """Provenance list and AI-involvement from a node's pipeline stamps."""
+def _contributors(properties: dict, actors: dict[str, "Actor"]) -> dict:
+    """Provenance list and accountable human from a node's pipeline stamps."""
     header: dict = {}
     contributors = []
-    user = properties.get("source_user")
-    if user:
-        contributors.append(COGXContributor(role="initiator", actor=str(user), kind="human"))
-        header["accountable"] = str(user)
+    label = properties.get("source_user")
+    if label:
+        actor = actors.get(str(label))
+        contributors.append(
+            COGXContributor(
+                role="initiator", actor=str(label), kind=actor.kind if actor else "unknown"
+            )
+        )
+        if actor is not None:
+            header["accountable"] = actor.accountable
     pipeline = properties.get("source_pipeline") or properties.get("source_task")
     if pipeline:
         contributors.append(
@@ -178,148 +187,291 @@ def _contributors(properties: dict, *, extracted: bool) -> dict:
         )
     if contributors:
         header["contributors"] = contributors
-    header["ai_involvement"] = "full" if extracted else "none"
     return header
 
 
-def _header_kwargs(properties: dict, node_id, *, default_origin: bool = True) -> dict:
-    """OMP header fields for one node or edge, from stored properties."""
-    header = header_from_properties(properties)
-    if default_origin and "origin" not in header:
-        header["origin"] = COGXOrigin(system="cognee", id=str(node_id))
+def _element_header(
+    properties: dict, element_id: str, actors: dict[str, "Actor"], imported: dict
+) -> dict:
+    """OMP header for one node or edge.
+
+    ``imported`` is the header the memory arrived with (its own ``omp_header``,
+    or for a chunk its document's) and wins; cognee's own properties and
+    pipeline stamps fill the rest, and the origin defaults to cognee itself.
+    """
+    header = dict(imported)
+    derived = {**header_from_graph_properties(properties), **_contributors(properties, actors)}
+    for key, value in derived.items():
+        header.setdefault(key, value)
+    header.setdefault("origin", COGXOrigin(system="cognee", id=element_id))
     return header
 
 
-def _write_cogx_batch(writer, nodes, edges, topology=None) -> None:
-    """Write a bounded batch; topology-derived metadata is batch-local."""
-    node_types = {str(node_id): (properties or {}).get("type") for node_id, properties in nodes}
-    entity_names = {
-        str(node_id): (properties or {}).get("name")
-        for node_id, properties in nodes
-        if (properties or {}).get("type") == "Entity" and (properties or {}).get("name")
-    }
-    # Topology the header is read from: which chunk contains which entity,
-    # and which nodes a contradiction pass flagged.
-    entities_in_chunk: dict[str, list[str]] = {}
-    chunks_of_entity: dict[str, list[str]] = {}
-    contradicted: set[str] = set()
-    for source, target, relationship, _properties in edges:
-        source, target = str(source), str(target)
-        if relationship == "contains" and node_types.get(source) == "DocumentChunk":
-            entities_in_chunk.setdefault(source, []).append(target)
-            chunks_of_entity.setdefault(target, []).append(source)
-        elif relationship == "contradicts":
-            contradicted.update((source, target))
+@dataclass(frozen=True)
+class EdgeSupport:
+    """One chunk the edge evidence sidecar records as supporting an edge."""
 
-    if topology is not None:
-        entity_names, entities_in_chunk, chunks_of_entity, contradicted = topology
+    chunk_id: str
+    kind: str  # "extracted" by the LLM, or "structural" (built without one)
+    confidence: float | None
 
-    def confidence_for(node_id: str, header: dict) -> COGXConfidence | None:
-        if header.get("confidence") is not None:
-            return header["confidence"]
-        if node_id in contradicted:
-            return COGXConfidence(outcome="contradicted", verified_by="automatic")
-        return None
 
-    for node_id, properties in nodes:
-        properties = properties or {}
-        node_id = str(node_id)
-        node_type = properties.get("type")
-        header = _header_kwargs(properties, node_id)
-        if isinstance(properties.get("version"), int) and "version" not in header:
-            header["version"] = properties["version"]
-        for key, value in _contributors(properties, extracted=node_type != "DocumentChunk").items():
-            header.setdefault(key, value)
-        if node_type == "Entity" and properties.get("name"):
-            header.setdefault("subject", [properties["name"]])
-            header.setdefault(
-                "evidence",
-                [
-                    COGXEvidence(role="derived", ref=chunk_id)
-                    for chunk_id in chunks_of_entity.get(node_id, [])
-                ],
-            )
-            writer.write(
-                COGXEntity(
-                    external_system="cognee",
-                    external_id=node_id,
-                    name=properties["name"],
-                    description=properties.get("description"),
-                    created_at=parse_timestamp(properties.get("created_at")),
-                    updated_at=parse_timestamp(properties.get("updated_at")),
-                    confidence=confidence_for(node_id, header),
-                    **{k: v for k, v in header.items() if k != "confidence"},
-                )
-            )
-        elif node_type == "DocumentChunk" and properties.get("text"):
-            header.setdefault(
-                "subject",
-                [
-                    entity_names[entity_id]
-                    for entity_id in entities_in_chunk.get(node_id, [])
-                    if entity_id in entity_names
-                ],
-            )
-            writer.write(
-                COGXDocument(
-                    external_system="cognee",
-                    external_id=node_id,
-                    content=properties["text"],
-                    created_at=parse_timestamp(properties.get("created_at")),
-                    confidence=confidence_for(node_id, header),
-                    **{k: v for k, v in header.items() if k != "confidence"},
-                )
-            )
-            # Also persist the chunk as a raw node: preserve-mode restore
-            # rehydrates it as a graph node so facts referencing the chunk
-            # (e.g. DocumentChunk -contains-> Entity) keep their topology
-            # instead of dangling. The COGXDocument record above carries
-            # the chunk's content for re-derive/cross-provider imports.
-            writer.write_raw_node({"id": node_id, **properties})
-        else:
-            writer.write_raw_node({"id": node_id, **properties})
+@dataclass(frozen=True)
+class Actor:
+    """The user a ``source_user`` stamp names: a human, or an agent whose
+    owning human is the accountable one."""
 
-    for source, target, relationship, properties in edges:
-        properties = properties or {}
-        source, target = str(source), str(target)
-        external_id = f"{source}:{relationship}:{target}"
-        header = _header_kwargs(properties, external_id)
-        for key, value in _contributors(properties, extracted=True).items():
-            header.setdefault(key, value)
-        if "evidence" not in header and relationship not in {"contains", "contradicts"}:
-            # A fact between two entities is derived from the chunks that
-            # mention both; fall back to chunks mentioning either side.
-            both = [
-                c for c in chunks_of_entity.get(source, []) if c in chunks_of_entity.get(target, [])
-            ]
-            either = both or list(
-                dict.fromkeys(chunks_of_entity.get(source, []) + chunks_of_entity.get(target, []))
-            )
-            if either:
-                header["evidence"] = [
-                    COGXEvidence(
-                        role="derived",
-                        ref=chunk_id,
-                        confidence=properties.get("confidence")
-                        if isinstance(properties.get("confidence"), (int, float))
-                        else None,
-                    )
-                    for chunk_id in either
-                ]
-        header.setdefault("subject", [source, target])
-        writer.write(
-            COGXFact(
-                external_system="cognee",
-                external_id=external_id,
-                subject_ref=source,
-                predicate=str(relationship),
-                object_ref=target,
-                fact_text=properties.get("edge_text"),
-                valid_at=parse_timestamp(properties.get("valid_at")),
-                invalid_at=parse_timestamp(properties.get("invalid_at")),
-                **header,
-            )
+    kind: str  # "human" or "agent"
+    accountable: str
+
+
+@dataclass
+class ExportFacts:
+    """What the COGX export reads outside the graph, loaded before writing."""
+
+    # Recorded edge evidence, by fact external id (``source:relationship:target``).
+    edge_support: dict[str, list["EdgeSupport"]]
+    # Who each ``source_user`` stamp names, by the stamped label.
+    actors: dict[str, "Actor"]
+
+
+async def _load_export_facts(dataset_id: UUID, nodes, edges) -> ExportFacts:
+    """Load the edge evidence and the stamped users a COGX export states."""
+    return ExportFacts(
+        edge_support=await _load_edge_support(dataset_id, edges),
+        actors=await _load_actors(nodes),
+    )
+
+
+async def _load_edge_support(dataset_id: UUID, edges) -> dict[str, list[EdgeSupport]]:
+    """The recorded evidence of every edge, keyed by its fact external id."""
+    from cognee.modules.engine.utils import generate_edge_object_id
+    from cognee.modules.provenance.edge_evidence.lookup import get_edge_support
+
+    fact_ids = {
+        UUID(generate_edge_object_id(source, target, relationship)): (
+            f"{source}:{relationship}:{target}"
         )
+        for source, target, relationship, _properties in edges
+    }
+    support: dict[str, list[EdgeSupport]] = {}
+    for record in await get_edge_support(dataset_id, fact_ids):
+        support.setdefault(fact_ids[record.edge_id], []).append(
+            EdgeSupport(str(record.chunk_id), record.evidence_kind, record.confidence)
+        )
+    return support
+
+
+async def _load_actors(nodes) -> dict[str, Actor]:
+    """Resolve the users named by the nodes' ``source_user`` stamps (an email,
+    or the user id when it has none). Labels matching no user are left out."""
+    from sqlalchemy import or_, select
+
+    from cognee.infrastructure.databases.relational import get_relational_engine
+    from cognee.modules.users.models import User
+
+    labels = {str(p["source_user"]) for _id, p in nodes if p and p.get("source_user")}
+    if not labels:
+        return {}
+    ids = [UUID(label) for label in labels if _is_uuid(label)]
+    async with get_relational_engine().get_async_session() as session:
+        users = (
+            await session.scalars(select(User).where(or_(User.email.in_(labels), User.id.in_(ids))))
+        ).all()
+        owner_ids = {user.parent_user_id for user in users if user.parent_user_id}
+        owners = {
+            owner.id: owner
+            for owner in await session.scalars(select(User).where(User.id.in_(owner_ids)))
+        }
+    actors: dict[str, Actor] = {}
+    for user in users:
+        actor = _actor_for(user, owners)
+        actors[user.email] = actor
+        actors[str(user.id)] = actor
+    return actors
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _actor_for(user, owners: dict) -> Actor:
+    """A human answers for itself; an agent's owning human answers for it."""
+    if user.parent_user_id is None:
+        return Actor(kind="human", accountable=user.email)
+    owner = owners.get(user.parent_user_id)
+    return Actor(kind="agent", accountable=owner.email if owner else str(user.parent_user_id))
+
+
+@dataclass
+class _Topology:
+    """What a record's header reads from the rest of the graph."""
+
+    names: dict[str, str]  # node id -> name, for fact subjects
+    entities_in_chunk: dict[str, list[str]]  # chunk id -> ids of the entities it contains
+    chunks_of_entity: dict[str, list[str]]  # entity id -> ids of the chunks containing it
+    chunk_headers: dict[str, dict]  # chunk id -> the header its document was imported with
+
+    @classmethod
+    def of(cls, nodes, edges) -> "_Topology":
+        by_id = {str(node_id): properties or {} for node_id, properties in nodes}
+        names = {node_id: str(p["name"]) for node_id, p in by_id.items() if p.get("name")}
+        topology = cls(names=names, entities_in_chunk={}, chunks_of_entity={}, chunk_headers={})
+        for source, target, relationship, _properties in edges:
+            source, target = str(source), str(target)
+            if by_id.get(source, {}).get("type") != "DocumentChunk":
+                continue
+            if relationship == "contains" and by_id.get(target, {}).get("type") == "Entity":
+                topology.entities_in_chunk.setdefault(source, []).append(target)
+                topology.chunks_of_entity.setdefault(target, []).append(source)
+            elif relationship == "is_part_of":
+                topology.chunk_headers[source] = _document_header(by_id.get(target, {}))
+        return topology
+
+
+def _entity_record(
+    node_id: str, properties: dict, topology: _Topology, facts: ExportFacts
+) -> COGXEntity:
+    imported = parse_omp_header(properties.get("omp_header"))
+    header = _element_header(properties, node_id, facts.actors, imported)
+    header.setdefault("subject", [properties["name"]])
+    header.setdefault(
+        "evidence",
+        [
+            COGXEvidence(role="derived", ref=chunk_id)
+            for chunk_id in topology.chunks_of_entity.get(node_id, [])
+        ],
+    )
+    if properties.get("source_pipeline") == COGNIFY_PIPELINE_NAME:
+        header.setdefault("ai_involvement", "full")  # extracted by a model
+    return COGXEntity(
+        external_system="cognee",
+        external_id=node_id,
+        name=properties["name"],
+        description=properties.get("description"),
+        created_at=parse_timestamp(properties.get("created_at")),
+        updated_at=parse_timestamp(properties.get("updated_at")),
+        **header,
+    )
+
+
+def _chunk_record(
+    node_id: str, properties: dict, topology: _Topology, facts: ExportFacts
+) -> COGXDocument:
+    imported = topology.chunk_headers.get(node_id, {})
+    header = _element_header(properties, node_id, facts.actors, imported)
+    header.setdefault(
+        "subject",
+        [topology.names[entity_id] for entity_id in topology.entities_in_chunk.get(node_id, [])],
+    )
+    header.setdefault("ai_involvement", "none")  # source text; chunking runs no model
+    return COGXDocument(
+        external_system="cognee",
+        external_id=node_id,
+        content=properties["text"],
+        created_at=parse_timestamp(properties.get("created_at")),
+        **header,
+    )
+
+
+_EVIDENCE_ROLES = {"extracted": "inferred", "structural": "observed"}
+
+
+def _fact_record(
+    source: str,
+    target: str,
+    relationship: str,
+    properties: dict,
+    topology: _Topology,
+    facts: ExportFacts,
+) -> COGXFact:
+    external_id = f"{source}:{relationship}:{target}"
+    imported = parse_omp_header(properties.get("omp_header"))
+    header = _element_header(properties, external_id, facts.actors, imported)
+    support = facts.edge_support.get(external_id, [])
+    header.setdefault(
+        "evidence",
+        [
+            COGXEvidence(role=_EVIDENCE_ROLES[s.kind], ref=s.chunk_id, confidence=s.confidence)
+            for s in support
+            if s.kind in _EVIDENCE_ROLES
+        ],
+    )
+    involvement = _ai_involvement(support)
+    if involvement is not None:
+        header.setdefault("ai_involvement", involvement)
+    header.setdefault(
+        "subject", [topology.names.get(source, source), topology.names.get(target, target)]
+    )
+    reviewed = _reviewed_confidence(properties)
+    if reviewed is not None:
+        header["confidence"] = reviewed  # a review is newer than anything imported
+    return COGXFact(
+        external_system="cognee",
+        external_id=external_id,
+        subject_ref=source,
+        predicate=relationship,
+        object_ref=target,
+        fact_text=properties.get("edge_text"),
+        valid_at=parse_timestamp(properties.get("valid_at")),
+        invalid_at=parse_timestamp(properties.get("invalid_at")),
+        **header,
+    )
+
+
+def _ai_involvement(support: list[EdgeSupport]) -> str | None:
+    """How much a model took part in an edge, from how its support was recorded;
+    None (not stated) when nothing was recorded."""
+    kinds = {s.kind for s in support}
+    if not kinds:
+        return None
+    if kinds == {"extracted"}:
+        return "full"
+    if kinds == {"structural"}:
+        return "none"
+    return "mixed"
+
+
+# Conflict review's verdict on a fact, as an OMP confidence outcome and verifier.
+_REVIEW_OUTCOMES = {
+    "conflicting": ("contradicted", "automatic"),
+    "superseded": ("corrected", "automatic"),
+    "current": ("confirmed", "automatic"),
+    "accepted by user": ("confirmed", "human"),
+}
+
+
+def _reviewed_confidence(properties: dict) -> COGXConfidence | None:
+    """The confidence conflict review states for a fact edge; None if unreviewed."""
+    from cognee.modules.graph.utils.fact_conflicts import fact_status
+
+    verdict = _REVIEW_OUTCOMES.get(fact_status(properties))
+    if verdict is None:
+        return None
+    score = header_from_graph_properties(properties).get("confidence")
+    return COGXConfidence(
+        outcome=verdict[0],
+        verified_by=verdict[1],
+        score=score.score if score is not None else None,
+    )
+
+
+def _document_header(properties: dict) -> dict:
+    """The OMP header a Document's data item was imported with, if any. The
+    node carries the item's external metadata as a JSON string."""
+    metadata = properties.get("external_metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return {}
+    if not isinstance(metadata, dict):
+        return {}
+    return parse_omp_header(metadata.get("omp_header"))
 
 
 def _write_cogx(
@@ -327,131 +479,40 @@ def _write_cogx(
     edges,
     destination: Path,
     dataset_name: str,
+    facts: ExportFacts,
     embedding_model: str | None = None,
     migration_revision: str | None = None,
 ) -> None:
+    """Map graph nodes/edges onto typed COGX records; keep the rest raw."""
+    topology = _Topology.of(nodes, edges)
     with COGXArchiveWriter(destination, source_system="cognee") as writer:
         writer.add_note(f"Exported from Cognee dataset {dataset_name!r}.")
         writer.embedding_model = embedding_model
         writer.migration_revision = migration_revision
         writer.coverage = dict(COGX_EXPORT_COVERAGE)
-        _write_cogx_batch(writer, nodes, edges)
+        for node_id, properties in nodes:
+            properties = properties or {}
+            node_id = str(node_id)
+            node_type = properties.get("type")
+            if node_type == "Entity" and properties.get("name"):
+                writer.write(_entity_record(node_id, properties, topology, facts))
+            elif node_type == "DocumentChunk" and properties.get("text"):
+                writer.write(_chunk_record(node_id, properties, topology, facts))
+                # Also persist the chunk as a raw node: preserve-mode restore
+                # rehydrates it as a graph node so facts referencing the chunk
+                # (e.g. DocumentChunk -contains-> Entity) keep their topology
+                # instead of dangling. The COGXDocument record above carries
+                # the chunk's content for re-derive/cross-provider imports.
+                writer.write_raw_node({"id": node_id, **properties})
+            else:
+                writer.write_raw_node({"id": node_id, **properties})
 
-
-# Bound each batch and each topology-derived header; fail explicitly on overflow.
-_COGX_MAX_TOPOLOGY = 10000
-_COGX_MAX_BATCH = 10000
-
-
-async def _stream_graph_to_cogx(
-    graph_engine,
-    destination: Path,
-    dataset_name: str,
-    embedding_model: str | None,
-    migration_revision: str | None,
-) -> tuple[int, int]:
-    """Traverse once, spool privately, then join topology in input order on disk."""
-    destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".cogx-export-", dir=destination.parent) as temp:
-        temp = Path(temp)
-        stage = temp / "archive"
-        if destination.exists():
-            if not destination.is_dir() or destination.is_symlink():
-                raise ValueError("COGX destination must be a directory, not a symlink")
-            shutil.copytree(destination, stage, symlinks=True)
-        db = sqlite3.connect(temp / "spool.sqlite")
-        try:
-            db.executescript("""
-                PRAGMA temp_store=FILE;
-                CREATE TABLE nodes (seq INTEGER PRIMARY KEY, id TEXT, data BLOB);
-                CREATE TABLE edges (seq INTEGER PRIMARY KEY, source TEXT, target TEXT,
-                                    relationship TEXT, data BLOB);
-                CREATE INDEX node_id ON nodes(id, seq);
-                CREATE INDEX edge_source ON edges(source, relationship, seq);
-                CREATE INDEX edge_target ON edges(target, relationship, seq);
-            """)
-            count_nodes = count_edges = 0
-            async for nodes, edges in graph_engine.stream_graph_data():
-                if len(nodes) > _COGX_MAX_BATCH or len(edges) > _COGX_MAX_BATCH:
-                    raise ValueError("COGX graph stream batch exceeds bounded limit")
-                for node in nodes:
-                    db.execute(
-                        "INSERT INTO nodes(id,data) VALUES (?,?)",
-                        (str(node[0]), pickle.dumps(node)),
-                    )
-                    count_nodes += 1
-                for edge in edges:
-                    if edge[2] == "SELF" and edge[0] == edge[1]:
-                        continue
-                    db.execute(
-                        "INSERT INTO edges(source,target,relationship,data) VALUES (?,?,?,?)",
-                        (str(edge[0]), str(edge[1]), edge[2], pickle.dumps(edge)),
-                    )
-                    count_edges += 1
-            db.commit()
-
-            def node_props(node_id):
-                row = db.execute(
-                    "SELECT data FROM nodes WHERE id=? ORDER BY seq DESC LIMIT 1", (node_id,)
-                ).fetchone()
-                return (pickle.loads(row[0])[1] or {}) if row else {}
-
-            def bounded(query, params):
-                rows = db.execute(query + " LIMIT ?", (*params, _COGX_MAX_TOPOLOGY + 1)).fetchall()
-                if len(rows) > _COGX_MAX_TOPOLOGY:
-                    raise ValueError("COGX topology degree exceeds bounded limit")
-                return rows
-
-            def topology(ids):
-                names, in_chunk, of_entity, contradicted = {}, {}, {}, set()
-                for node_id in set(ids):
-                    if db.execute(
-                        "SELECT 1 FROM edges WHERE source=? AND relationship='contradicts' "
-                        "UNION ALL SELECT 1 FROM edges WHERE target=? AND relationship='contradicts' LIMIT 1",
-                        (node_id, node_id),
-                    ).fetchone():
-                        contradicted.add(node_id)
-                    for (source,) in bounded(
-                        "SELECT source FROM edges WHERE target=? AND relationship='contains' ORDER BY seq",
-                        (node_id,),
-                    ):
-                        if node_props(source).get("type") == "DocumentChunk":
-                            of_entity.setdefault(node_id, []).append(source)
-                    if node_props(node_id).get("type") == "DocumentChunk":
-                        for (target,) in bounded(
-                            "SELECT target FROM edges WHERE source=? AND relationship='contains' ORDER BY seq",
-                            (node_id,),
-                        ):
-                            in_chunk.setdefault(node_id, []).append(target)
-                            props = node_props(target)
-                            if props.get("type") == "Entity" and props.get("name"):
-                                names[target] = props["name"]
-                return names, in_chunk, of_entity, contradicted
-
-            with COGXArchiveWriter(stage, source_system="cognee") as writer:
-                writer.add_note(f"Exported from Cognee dataset {dataset_name!r}.")
-                writer.embedding_model = embedding_model
-                writer.migration_revision = migration_revision
-                writer.coverage = dict(COGX_EXPORT_COVERAGE)
-                for (data,) in db.execute("SELECT data FROM nodes ORDER BY seq"):
-                    node = pickle.loads(data)
-                    _write_cogx_batch(writer, [node], [], topology([str(node[0])]))
-                for (data,) in db.execute("SELECT data FROM edges ORDER BY seq"):
-                    edge = pickle.loads(data)
-                    _write_cogx_batch(writer, [], [edge], topology([str(edge[0]), str(edge[1])]))
-            backup = temp / "previous"
-            if destination.exists():
-                destination.rename(backup)
-            try:
-                stage.rename(destination)
-            except BaseException:
-                if backup.exists():
-                    backup.rename(destination)
-                raise
-            return count_nodes, count_edges
-        finally:
-            db.close()
+        for source, target, relationship, properties in edges:
+            writer.write(
+                _fact_record(
+                    str(source), str(target), str(relationship), properties or {}, topology, facts
+                )
+            )
 
 
 async def export_dataset(
@@ -493,78 +554,74 @@ async def export_dataset(
         raise DatasetNotFoundError(message=f"Dataset not found or not readable: {dataset}")
     dataset_obj = datasets[0]
 
-    # COGX manifest metadata is relational/best-effort and independent of the
-    # graph context, so resolve it once up front rather than inside the stream.
-    cogx_embedding_model: str | None = None
-    cogx_migration_revision: str | None = None
     if format == "cogx":
+        destination = Path(destination) if destination is not None else Path(f"{dataset_obj.name}_cogx")
+        embedding_model = None
         try:
             from cognee.infrastructure.databases.vector.embeddings.config import (
                 get_embedding_context_config,
             )
 
-            cogx_embedding_model = get_embedding_context_config().embedding_model
-        except Exception as error:  # noqa: BLE001 — manifest metadata is best effort
-            logger.debug("Could not determine embedding model for manifest: %s", error)
-        cogx_migration_revision = await _stored_migration_revision(dataset_obj.id)
-
-    file_destination: Path | None = None
-    if format != "pydantic":
-        if destination is None:
-            suffix = _FORMAT_SUFFIX.get(format, "")
-            name = f"{dataset_obj.name}_export{suffix}" if suffix else f"{dataset_obj.name}_cogx"
-            file_destination = Path(name)
-        else:
-            file_destination = Path(destination)
-
-    # Retrieve the graph in bounded batches. The default stream_graph_data()
-    # falls back to get_graph_data() (one batch); backends whose single query
-    # cannot scale override it with keyset paging. COGX writes each batch to
-    # disk as it arrives (never holds the whole graph); the other formats
-    # accumulate then emit, still benefiting from the bounded retrieval.
-    num_nodes = 0
-    num_edges = 0
-    nodes: list = []
-    edges: list = []
-    async with set_database_global_context_variables(dataset_obj.id, dataset_obj.owner_id):
-        graph_engine = await get_graph_engine()
-        if format == "cogx":
-            num_nodes, num_edges = await _stream_graph_to_cogx(
-                graph_engine,
-                file_destination,
-                dataset_obj.name,
-                cogx_embedding_model,
-                cogx_migration_revision,
+            embedding_model = get_embedding_context_config().embedding_model
+        except Exception as error:  # — manifest metadata is best effort
+            logger.debug(
+                "Could not determine embedding model for manifest: %s", error, exc_info=True
             )
-        else:
-            async for node_batch, edge_batch in graph_engine.stream_graph_data():
-                # Ladybug's get_graph_data() synthesizes "SELF" self-loops when
-                # a graph has no edges; they are not real relationships, so no
-                # emitter sees them.
-                edge_batch = [
-                    edge for edge in edge_batch if not (edge[2] == "SELF" and edge[0] == edge[1])
-                ]
-                nodes.extend(node_batch)
-                edges.extend(edge_batch)
 
-    if format == "cogx":
+        async with set_database_global_context_variables(dataset_obj.id, dataset_obj.owner_id):
+            graph_engine = await get_graph_engine()
+            if hasattr(graph_engine, "stream_graph_data"):
+                num_nodes, num_edges = await _stream_graph_to_cogx(
+                    graph_engine,
+                    destination,
+                    dataset_obj.name,
+                    embedding_model=embedding_model,
+                    migration_revision=await _stored_migration_revision(dataset_obj.id),
+                    dataset_id=dataset_obj.id,
+                )
+            else:
+                nodes, edges = await graph_engine.get_graph_data()
+                edges = [edge for edge in edges if not (edge[2] == "SELF" and edge[0] == edge[1])]
+                _write_cogx(
+                    nodes,
+                    edges,
+                    destination,
+                    dataset_obj.name,
+                    await _load_export_facts(dataset_obj.id, nodes, edges),
+                    embedding_model=embedding_model,
+                    migration_revision=await _stored_migration_revision(dataset_obj.id),
+                )
+                num_nodes = len(nodes)
+                num_edges = len(edges)
+
         if include_permissions:
-            write_social_layer(file_destination, await _gather_social_layer(dataset_obj))
+            write_social_layer(destination, await _gather_social_layer(dataset_obj))
+
         logger.info(
-            "Exported dataset %s: %d nodes, %d edges -> %s (cogx, streamed)",
+            "Exported dataset %s: %d nodes, %d edges -> %s (%s)",
             dataset_obj.name,
             num_nodes,
             num_edges,
-            file_destination,
+            destination,
+            format,
         )
+
         return ExportResult(
             format=format,
-            destination=str(file_destination),
+            destination=str(destination),
             dataset_name=dataset_obj.name,
             dataset_id=str(dataset_obj.id),
             num_nodes=num_nodes,
             num_edges=num_edges,
         )
+
+    async with set_database_global_context_variables(dataset_obj.id, dataset_obj.owner_id):
+        graph_engine = await get_graph_engine()
+        nodes, edges = await graph_engine.get_graph_data()
+
+    # Ladybug's get_graph_data() synthesizes "SELF" self-loops when a graph
+    # has no edges; they are not real relationships, so no emitter sees them.
+    edges = [edge for edge in edges if not (edge[2] == "SELF" and edge[0] == edge[1])]
 
     if format == "pydantic":
         snapshot = build_snapshot(
@@ -589,49 +646,240 @@ async def export_dataset(
         destination = f"{dataset_obj.name}_export{suffix}" if suffix else f"{dataset_obj.name}_cogx"
     destination = Path(destination)
 
-    if format == "cogx":
-        embedding_model = None
-        try:
-            from cognee.infrastructure.databases.vector.embeddings.config import (
-                get_embedding_context_config,
-            )
-
-            embedding_model = get_embedding_context_config().embedding_model
-        except Exception as error:  # — manifest metadata is best effort
-            logger.debug(
-                "Could not determine embedding model for manifest: %s", error, exc_info=True
-            )
-        _write_cogx(
-            nodes,
-            edges,
-            destination,
-            dataset_obj.name,
-            embedding_model=embedding_model,
-            migration_revision=await _stored_migration_revision(dataset_obj.id),
-        )
-        if include_permissions:
-            write_social_layer(destination, await _gather_social_layer(dataset_obj))
-    elif format == "json":
+    if format == "json":
         write_json(nodes, edges, destination)
     elif format == "graphml":
-        write_graphml(nodes, edges, file_destination)
+        write_graphml(nodes, edges, destination)
     elif format == "cypher":
-        write_cypher(nodes, edges, file_destination)
+        write_cypher(nodes, edges, destination)
 
     logger.info(
         "Exported dataset %s: %d nodes, %d edges -> %s (%s)",
         dataset_obj.name,
         len(nodes),
         len(edges),
-        file_destination,
+        destination,
         format,
     )
 
     return ExportResult(
         format=format,
-        destination=str(file_destination),
+        destination=str(destination),
         dataset_name=dataset_obj.name,
         dataset_id=str(dataset_obj.id),
         num_nodes=len(nodes),
         num_edges=len(edges),
     )
+
+
+# Bound each batch and each topology-derived header; fail explicitly on overflow.
+_COGX_MAX_TOPOLOGY = 10000
+_COGX_MAX_BATCH = 10000
+
+
+async def _stream_graph_to_cogx(
+    graph_engine,
+    destination: Path,
+    dataset_name: str,
+    embedding_model: str | None = None,
+    migration_revision: str | None = None,
+    facts: ExportFacts | None = None,
+    dataset_id: UUID | None = None,
+) -> tuple[int, int]:
+    """Traverse once, spool privately, then join topology in input order on disk."""
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix=".cogx-export-", dir=destination.parent) as temp:
+        temp = Path(temp)
+        stage = temp / "archive"
+        if destination.exists():
+            if not destination.is_dir() or destination.is_symlink():
+                raise ValueError("COGX destination must be a directory, not a symlink")
+            shutil.copytree(destination, stage, symlinks=True)
+        db = sqlite3.connect(temp / "spool.sqlite")
+        try:
+            db.executescript("""
+                PRAGMA temp_store=FILE;
+                CREATE TABLE nodes (seq INTEGER PRIMARY KEY, id TEXT, data BLOB);
+                CREATE TABLE edges (seq INTEGER PRIMARY KEY, source TEXT, target TEXT,
+                                    relationship TEXT, data BLOB);
+                CREATE INDEX node_id ON nodes(id, seq);
+                CREATE INDEX edge_source ON edges(source, relationship, seq);
+                CREATE INDEX edge_target ON edges(target, relationship, seq);
+            """)
+            count_nodes = count_edges = 0
+            async for nodes, edges in graph_engine.stream_graph_data():
+                if len(nodes) > _COGX_MAX_BATCH or len(edges) > _COGX_MAX_BATCH:
+                    raise ValueError("COGX graph stream batch exceeds bounded limit")
+                for node in nodes:
+                    db.execute(
+                        "INSERT INTO nodes(id,data) VALUES (?,?)",
+                        (str(node[0]), pickle.dumps(node)),
+                    )
+                    count_nodes += 1
+                for edge in edges:
+                    if edge[2] == "SELF" and edge[0] == edge[1]:
+                        continue
+                    db.execute(
+                        "INSERT INTO edges(source,target,relationship,data) VALUES (?,?,?,?)",
+                        (str(edge[0]), str(edge[1]), edge[2], pickle.dumps(edge)),
+                    )
+                    count_edges += 1
+            db.commit()
+
+            def node_props(node_id: str) -> dict:
+                row = db.execute(
+                    "SELECT data FROM nodes WHERE id=? ORDER BY seq DESC LIMIT 1", (node_id,)
+                ).fetchone()
+                return (pickle.loads(row[0])[1] or {}) if row else {}
+
+            def bounded(query: str, params: tuple) -> list[tuple]:
+                rows = db.execute(query + " LIMIT ?", (*params, _COGX_MAX_TOPOLOGY + 1)).fetchall()
+                if len(rows) > _COGX_MAX_TOPOLOGY:
+                    raise ValueError("COGX topology degree exceeds bounded limit")
+                return rows
+
+            def node_topology(node_id: str, node_type: str | None) -> _Topology:
+                names: dict[str, str] = {}
+                entities_in_chunk: dict[str, list[str]] = {}
+                chunks_of_entity: dict[str, list[str]] = {}
+                chunk_headers: dict[str, dict] = {}
+
+                if node_type == "Entity":
+                    rows = bounded(
+                        "SELECT source FROM edges WHERE target=? AND relationship='contains' ORDER BY seq",
+                        (node_id,),
+                    )
+                    for (source,) in rows:
+                        s_props = node_props(source)
+                        if s_props.get("type") == "DocumentChunk":
+                            chunks_of_entity.setdefault(node_id, []).append(source)
+                elif node_type == "DocumentChunk":
+                    rows = bounded(
+                        "SELECT target FROM edges WHERE source=? AND relationship='contains' ORDER BY seq",
+                        (node_id,),
+                    )
+                    for (target,) in rows:
+                        t_props = node_props(target)
+                        if t_props.get("type") == "Entity":
+                            entities_in_chunk.setdefault(node_id, []).append(target)
+                            if t_props.get("name"):
+                                names[target] = str(t_props["name"])
+
+                    part_rows = bounded(
+                        "SELECT target FROM edges WHERE source=? AND relationship='is_part_of' ORDER BY seq",
+                        (node_id,),
+                    )
+                    # Match _Topology.of: the last document edge in input order wins.
+                    for (doc_id,) in part_rows:
+                        doc_props = node_props(doc_id)
+                        chunk_headers[node_id] = _document_header(doc_props)
+
+                return _Topology(
+                    names=names,
+                    entities_in_chunk=entities_in_chunk,
+                    chunks_of_entity=chunks_of_entity,
+                    chunk_headers=chunk_headers,
+                )
+
+            def edge_topology(source: str, target: str) -> _Topology:
+                names: dict[str, str] = {}
+                s_props = node_props(source)
+                if s_props.get("name"):
+                    names[source] = str(s_props["name"])
+                t_props = node_props(target)
+                if t_props.get("name"):
+                    names[target] = str(t_props["name"])
+
+                return _Topology(
+                    names=names,
+                    entities_in_chunk={},
+                    chunks_of_entity={},
+                    chunk_headers={},
+                )
+
+            with COGXArchiveWriter(stage, source_system="cognee") as writer:
+                writer.add_note(f"Exported from Cognee dataset {dataset_name!r}.")
+                writer.embedding_model = embedding_model
+                writer.migration_revision = migration_revision
+                writer.coverage = dict(COGX_EXPORT_COVERAGE)
+
+                node_cur = db.execute("SELECT data FROM nodes ORDER BY seq")
+                while True:
+                    node_rows = node_cur.fetchmany(_COGX_MAX_BATCH)
+                    if not node_rows:
+                        break
+                    batch_nodes = [pickle.loads(r[0]) for r in node_rows]
+                    if facts is not None:
+                        batch_facts = facts
+                    elif dataset_id is not None:
+                        batch_facts = ExportFacts(
+                            edge_support={},
+                            actors=await _load_actors(batch_nodes),
+                        )
+                    else:
+                        batch_facts = ExportFacts(edge_support={}, actors={})
+
+                    for node in batch_nodes:
+                        node_id = str(node[0])
+                        properties = node[1] or {}
+                        node_type = properties.get("type")
+
+                        if node_type == "Entity" and properties.get("name"):
+                            topo = node_topology(node_id, node_type)
+                            writer.write(_entity_record(node_id, properties, topo, batch_facts))
+                        elif node_type == "DocumentChunk" and properties.get("text"):
+                            topo = node_topology(node_id, node_type)
+                            writer.write(_chunk_record(node_id, properties, topo, batch_facts))
+                            writer.write_raw_node({"id": node_id, **properties})
+                        else:
+                            writer.write_raw_node({"id": node_id, **properties})
+
+                edge_cur = db.execute("SELECT data FROM edges ORDER BY seq")
+                while True:
+                    edge_rows = edge_cur.fetchmany(_COGX_MAX_BATCH)
+                    if not edge_rows:
+                        break
+                    batch_edges = [pickle.loads(r[0]) for r in edge_rows]
+                    if facts is not None:
+                        batch_facts = facts
+                    elif dataset_id is not None:
+                        pseudo_nodes = [
+                            (
+                                e[0],
+                                e[3] if len(e) > 3 and isinstance(e[3], dict) else {},
+                            )
+                            for e in batch_edges
+                        ]
+                        batch_facts = ExportFacts(
+                            edge_support=await _load_edge_support(dataset_id, batch_edges),
+                            actors=await _load_actors(pseudo_nodes),
+                        )
+                    else:
+                        batch_facts = ExportFacts(edge_support={}, actors={})
+
+                    for edge in batch_edges:
+                        source = str(edge[0])
+                        target = str(edge[1])
+                        relationship = str(edge[2])
+                        properties = edge[3] if len(edge) > 3 and edge[3] is not None else {}
+                        topo = edge_topology(source, target)
+                        writer.write(
+                            _fact_record(
+                                source, target, relationship, properties, topo, batch_facts
+                            )
+                        )
+
+            backup = temp / "previous"
+            if destination.exists():
+                destination.rename(backup)
+            try:
+                stage.rename(destination)
+            except BaseException:
+                if backup.exists():
+                    backup.rename(destination)
+                raise
+            return count_nodes, count_edges
+        finally:
+            db.close()
