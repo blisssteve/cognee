@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { Flex, Text, Title, TextInput, PasswordInput, Button } from "@mantine/core";
 import getLocalApiUrl from "@/utils/getLocalApiUrl";
-import AuthCard from "@/ui/elements/Auth/AuthCard";
 
 const INPUT_CLASSNAMES = {
   input: "!h-[44px] !bg-white/[0.06] !border-white/15 !rounded-xl !text-[#EDECEA] placeholder:!text-white/35 focus:!border-[#BC9BFF] !transition-colors",
@@ -19,7 +18,6 @@ export default function LocalSignInForm() {
   const [isLoading, setIsLoading] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
-    const localApiUrl = getLocalApiUrl();
     e.preventDefault();
     setError(null);
     setIsLoading(true);

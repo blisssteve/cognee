@@ -15,22 +15,24 @@
 set -e
 
 node -e '
-  const raw = process.env.COGNEE_BACKEND_URL;
-  const value = (raw ?? "").trim();
-  if (!value) process.exit(0);
+  for (const envName of ["COGNEE_BACKEND_URL", "COGNEE_INTERNAL_BACKEND_URL"]) {
+    const raw = process.env[envName];
+    const value = (raw ?? "").trim();
+    if (!value) continue;
 
-  const fail = (message) => {
-    console.error("[cognee-ui] COGNEE_BACKEND_URL " + message);
-    process.exit(1);
-  };
+    const fail = (message) => {
+      console.error("[cognee-ui] " + envName + " " + message);
+      process.exit(1);
+    };
 
-  if (!/^https?:\/\//i.test(value)) {
-    fail(`must be an absolute http(s) URL, got "${value}". Expected something like "http://localhost:8000".`);
-  }
-  try {
-    new URL(value);
-  } catch {
-    fail(`is not a valid URL: "${value}".`);
+    if (!/^https?:\/\//i.test(value)) {
+      fail(`must be an absolute http(s) URL, got "${value}". Expected something like "http://localhost:8000".`);
+    }
+    try {
+      new URL(value);
+    } catch {
+      fail(`is not a valid URL: "${value}".`);
+    }
   }
 '
 

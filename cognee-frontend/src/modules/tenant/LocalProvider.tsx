@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import { Tenant } from "./types";
 import { TenantContext, localInstance } from "./TenantContext";
 import { tokens } from "@/ui/theme/tokens";
-import getLocalApiUrl from "@/utils/getLocalApiUrl";
 import { UserContext, type AvailableTenant } from "@/modules/users/UserContext";
 
 import { getLocalApiUrl } from "@/modules/users/getLocalApiUrl";

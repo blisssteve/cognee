@@ -5,6 +5,7 @@
  * @jest-environment-options {"url": "http://127.0.0.1:3000/local-login"}
  */
 import { getLocalApiUrl } from "../getLocalApiUrl";
+import getLocalApiUrlDefault, { getLocalApiUrl as getLocalApiUrlNamedFromUtils } from "@/utils/getLocalApiUrl";
 import { RUNTIME_CONFIG_ELEMENT_ID } from "@/modules/config/runtimeConfig";
 
 function renderRuntimeConfig(backendUrl: string | null): void {
@@ -74,5 +75,17 @@ describe("getLocalApiUrl", () => {
     document.getElementById(RUNTIME_CONFIG_ELEMENT_ID)?.remove();
     process.env.NEXT_PUBLIC_LOCAL_API_URL = "https://api.example.com/";
     expect(getLocalApiUrl()).toBe("https://api.example.com");
+  });
+
+  it("re-exports the same runtime-aware helper from @/utils/getLocalApiUrl", () => {
+    expect(getLocalApiUrlDefault).toBe(getLocalApiUrl);
+    expect(getLocalApiUrlNamedFromUtils).toBe(getLocalApiUrl);
+
+    renderRuntimeConfig("https://from-docker-run.example.com/");
+    expect(getLocalApiUrlDefault()).toBe("https://from-docker-run.example.com");
+
+    document.getElementById(RUNTIME_CONFIG_ELEMENT_ID)?.remove();
+    process.env.NEXT_PUBLIC_LOCAL_API_URL = "https://configured.example.com/";
+    expect(getLocalApiUrlDefault()).toBe("https://configured.example.com");
   });
 });
