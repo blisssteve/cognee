@@ -8,7 +8,7 @@
 # Pinned by digest so a compromised :latest tag cannot inject binaries into
 # the shipped image — same digest as scripts/fetch_ladybug_json_extension.sh,
 # which documents how to refresh both together on a ladybug bump.
-FROM ghcr.io/ladybugdb/extension-repo@sha256:180c83fb190e9d6ef8d324850b192db26794ab7cb866a38813a45365f14bd46d AS ladybug-extensions
+FROM ghcr.io/ladybugdb/extension-repo@sha256:2ab4c9473d4152ccd40effcc185cab699ab4c2716065854a9823ce3d61afc582 AS ladybug-extensions
 RUN mkdir -p /bundle && cd /usr/share/nginx/html && \
     for f in v*/linux_*/json/libjson.lbug_extension; do \
         d="/bundle/${f%/json/libjson.lbug_extension}"; \
@@ -90,7 +90,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --python /app/.venv/bin/python --no-cache --reinstall --no-deps /app
 COPY patches/verify_installed_cognee.py /tmp/verify_installed_cognee.py
-RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /app/cognee --version 1.6.7
+RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /app/cognee --version 1.6.8
 
 # FalkorDB community adapter 0.4.0: adopt upstream, but install --no-deps.
 # 0.4.0's metadata pins cognee==1.4.2 (circular for this self-hosted source
@@ -110,7 +110,7 @@ RUN echo '99324b2ea8373968053b2d33e82c10730e2d480205e51938b0f97bd222e6c62b  /tmp
 # present in the lockfile.
 RUN --mount=type=cache,target=/root/.cache/uv \
     /app/.venv/bin/python -m cognee.tasks.graph.gliner_demo.install
-RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /app/cognee --version 1.6.7
+RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /app/cognee --version 1.6.8
 
 # Apply local compatibility fixes to the separately released FalkorDB adapter
 # (now on top of 0.4.0; blocks 0.4.0 already carries degrade to no-ops).

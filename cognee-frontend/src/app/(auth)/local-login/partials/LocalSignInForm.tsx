@@ -19,6 +19,7 @@ export default function LocalSignInForm() {
   const [isLoading, setIsLoading] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
+    const localApiUrl = getLocalApiUrl();
     e.preventDefault();
     setError(null);
     setIsLoading(true);

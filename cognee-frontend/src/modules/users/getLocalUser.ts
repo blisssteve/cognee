@@ -1,8 +1,6 @@
 import CogneeUser from "./CogneeUser";
 import getLocalApiUrl from "@/utils/getLocalApiUrl";
 
-const localApiUrl = process.env.NEXT_PUBLIC_LOCAL_API_URL || "http://localhost:8000";
-
 export default async function getLocalUser(): Promise<CogneeUser | null> {
   const localApiUrl = getLocalApiUrl();
   try {
