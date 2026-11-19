@@ -89,7 +89,8 @@ async def run_pipeline_as_background_process(
                   or a list of dataset IDs.
 
     Returns:
-        Dict[str, Any]: A mapping of dataset_id -> initial run_info (with payload removed for serialization).
+        Dict[str, Any]: Initial run_info by dataset_id (payload removed for serialization).
+            Datasets with no run are omitted; if none started, the mapping is empty.
     """
 
     datasets = params.get("datasets", None)
@@ -137,7 +138,12 @@ async def run_pipeline_as_background_process(
                 call_params["datasets"] = dataset
             pipeline_run = pipeline(**call_params) if callable(pipeline) else pipeline
             pipeline_list.append(pipeline_run)
-            run_info = await anext(pipeline_run)
+            try:
+                run_info = await anext(pipeline_run)
+            except StopAsyncIteration:
+                # No run was started for this dataset (e.g. no pending items).
+                pipeline_list.pop()
+                continue
             pipeline_run_started_info[run_info.dataset_id] = run_info
             if run_info.payload:
                 run_info.payload = []
@@ -145,10 +151,11 @@ async def run_pipeline_as_background_process(
         await close_runs(pipeline_list)
         raise
 
-    # Send all started pipelines to execute one by one in background
-    task = asyncio.create_task(handle_rest_of_the_run(pipeline_list=pipeline_list))
-    _BACKGROUND_PIPELINE_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_PIPELINE_TASKS.discard)
+    # Send all started pipelines to execute one by one in background.
+    if pipeline_list:
+        task = asyncio.create_task(handle_rest_of_the_run(pipeline_list=pipeline_list))
+        _BACKGROUND_PIPELINE_TASKS.add(task)
+        task.add_done_callback(_BACKGROUND_PIPELINE_TASKS.discard)
 
     return pipeline_run_started_info
 

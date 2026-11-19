@@ -35,7 +35,7 @@ from cognee.modules.pipelines.layers.resolve_authorized_user_datasets import (
 from cognee.modules.pipelines.layers.setup_and_check_environment import (
     setup_and_check_environment,
 )
-from cognee.modules.pipelines.models.DataItemStatus import DataItemStatus
+from cognee.modules.pipelines.models.DataItemStatus import DataItemStatus, is_data_item_completed
 from cognee.modules.pipelines.models.PipelineRunInfo import PipelineRunCompleted
 from cognee.modules.pipelines.operations.run_tasks import run_tasks
 from cognee.modules.pipelines.tasks.task import Task, pipeline_needs_llm
@@ -89,7 +89,7 @@ def _filter_incremental_data_to_process(data: list[Data], dataset: Dataset, pipe
 
     for item in data:
         status = (item.pipeline_status or {}).get(pipeline_name, {}).get(dataset_id)
-        if status == DataItemStatus.DATA_ITEM_PROCESSING_COMPLETED:
+        if is_data_item_completed(status):
             skipped_completed += 1
             continue
         if status == DataItemStatus.DATA_ITEM_PROCESSING_ERRORED and not retry_errored:
