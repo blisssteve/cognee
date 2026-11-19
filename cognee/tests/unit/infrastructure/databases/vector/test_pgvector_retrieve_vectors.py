@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import numpy as np
 import pytest
+from pgvector.sqlalchemy import HalfVector
 from sqlalchemy import column, table
 
 from cognee.infrastructure.databases.vector.pgvector.PGVectorAdapter import (
@@ -46,17 +48,13 @@ class _FakeSession:
             if isinstance(value, (list, tuple)) and value and isinstance(value[0], str):
                 id_values = list(value)
                 break
-        rows = [
-            _Row(i, self.table_data[i]) for i in (id_values or []) if i in self.table_data
-        ]
+        rows = [_Row(i, self.table_data[i]) for i in (id_values or []) if i in self.table_data]
         return _FakeResult(rows)
 
 
 class _FakeTable:
     def __init__(self):
-        self.c = table(
-            "pgvector_data_point", column("id"), column("payload"), column("vector")
-        ).c
+        self.c = table("pgvector_data_point", column("id"), column("payload"), column("vector")).c
 
 
 def _make_adapter(table_data, missing_collection=False):
@@ -97,11 +95,7 @@ async def test_retrieve_vectors_missing_collection_returns_empty():
 async def test_retrieve_vectors_converts_numpy_rows():
     id_a = str(uuid4())
 
-    class _NdarrayLike:
-        def tolist(self):
-            return [1.0, 2.0, 3.0]
-
-    adapter = _make_adapter({id_a: _NdarrayLike()})
+    adapter = _make_adapter({id_a: np.array([1.0, 2.0, 3.0], dtype=np.float32)})
     result = await adapter.retrieve_vectors("Entity_name", [id_a])
     assert result[id_a] == [1.0, 2.0, 3.0]
 
@@ -117,3 +111,11 @@ async def test_retrieve_vectors_plaintext_vector_iterates_fine():
     adapter = _make_adapter({id_a: _IterableLike()})
     result = await adapter.retrieve_vectors("Entity_name", [id_a])
     assert result[id_a] == [0.5, 0.5]
+
+
+@pytest.mark.asyncio
+async def test_retrieve_vectors_converts_halfvec_rows():
+    id_a = str(uuid4())
+    adapter = _make_adapter({id_a: HalfVector([0.25, -0.5])})
+    result = await adapter.retrieve_vectors("Entity_name", [id_a])
+    assert result == {id_a: [0.25, -0.5]}

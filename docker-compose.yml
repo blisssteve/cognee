@@ -107,6 +107,8 @@ services:
       - ./cognee:/app/.venv/lib/python3.12/site-packages/cognee  # Override installed cognee with local source
       - ./data:/home/steve/cognee/data
       - /home/steve:/home/steve
+      # HTTP/SSE callers are remote: server paths are refused by default.
+      # Mounting a host directory does not grant callers access to it.
     env_file:
       - .env
     environment:

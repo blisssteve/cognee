@@ -1,14 +1,18 @@
 """Pure-stdlib fixture checks for the installed-source build gate."""
+
 import importlib.util
 import json
 from pathlib import Path
 import shutil
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("verify_installed_cognee_fixture", ROOT / "patches/verify_installed_cognee.py")
+SPEC = importlib.util.spec_from_file_location(
+    "verify_installed_cognee_fixture", ROOT / "patches/verify_installed_cognee.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 GATE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GATE)
@@ -25,7 +29,11 @@ class SourceProvenanceTests(unittest.TestCase):
         (self.source / "__init__.py").write_text("raise RuntimeError('must not import Cognee')\n")
         (self.source / "modules/migration/export.py").write_text("VALUE = 'current'\n")
         shutil.copytree(self.source, self.installed)
-        dist = type("FakeDistribution", (), {"version": "1.6.8", "locate_file": lambda obj, path: self.installed})()
+        dist = type(
+            "FakeDistribution",
+            (),
+            {"version": "1.6.8", "locate_file": lambda obj, path: self.installed},
+        )()
         self.mock = patch.object(GATE.metadata, "distribution", return_value=dist)
         self.mock.start()
         self.addCleanup(self.mock.stop)
@@ -41,7 +49,9 @@ class SourceProvenanceTests(unittest.TestCase):
             GATE.verify(self.source, "1.6.8")
 
     def test_missing_file_rejected(self):
-        (self.installed / "modules/migration/export.py").rename(self.installed / "modules/migration/export.saved")
+        (self.installed / "modules/migration/export.py").rename(
+            self.installed / "modules/migration/export.saved"
+        )
         with self.assertRaisesRegex(ValueError, "installed/source mismatch"):
             GATE.verify(self.source, "1.6.8")
 
@@ -55,7 +65,15 @@ class SourceProvenanceTests(unittest.TestCase):
             GATE.verify(self.source, "1.6.6")
 
     def test_source_alias_rejected(self):
-        with patch.object(GATE.metadata, "distribution", return_value=type("AliasDistribution", (), {"version": "1.6.8", "locate_file": lambda obj, path: self.source})()):
+        with patch.object(
+            GATE.metadata,
+            "distribution",
+            return_value=type(
+                "AliasDistribution",
+                (),
+                {"version": "1.6.8", "locate_file": lambda obj, path: self.source},
+            )(),
+        ):
             with self.assertRaisesRegex(ValueError, "resolves to source"):
                 GATE.verify(self.source, "1.6.8")
 
@@ -67,7 +85,9 @@ class SourceProvenanceTests(unittest.TestCase):
         gliner = dockerfile.index("/app/.venv/bin/python -m cognee.tasks.graph.gliner_demo.install")
         self.assertLess(install, gate)
         self.assertLess(gate, adapter)
-        self.assertGreater(dockerfile.rindex("RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py"), gliner)
+        self.assertGreater(
+            dockerfile.rindex("RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py"), gliner
+        )
         syncs = [line for line in dockerfile.splitlines() if "uv sync " in line]
         self.assertEqual(len(syncs), 2)
         self.assertTrue(all("--frozen" in line and "--extra tracing" in line for line in syncs))
@@ -76,18 +96,44 @@ class SourceProvenanceTests(unittest.TestCase):
         ignore = (ROOT / ".dockerignore").read_text().splitlines()
         self.assertIn("patches/*", ignore)
         self.assertIn("!patches/verify_installed_cognee.py", ignore)
-        self.assertGreater(ignore.index("!patches/verify_installed_cognee.py"), ignore.index("patches/*"))
+        self.assertGreater(
+            ignore.index("!patches/verify_installed_cognee.py"), ignore.index("patches/*")
+        )
         self.assertIn(".env", ignore)
         self.assertIn(".env.*", ignore)
 
     def test_mcp_clean_install_and_gate_before_import(self):
         dockerfile = (ROOT / "cognee-mcp/Dockerfile").read_text()
-        install = dockerfile.index("uv pip install --python /app/.venv/bin/python --no-cache --reinstall --no-deps /app/cognee-core")
-        self.assertNotIn("COPY --chown=cognee:cognee ./cognee /app/.venv/lib/python3.12/site-packages/cognee", dockerfile)
-        gate = dockerfile.index("RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /tmp/cognee-build-source --version 1.6.8")
+        install = dockerfile.index(
+            "uv pip install --python /app/.venv/bin/python --no-cache --reinstall --no-deps /app/cognee-core"
+        )
+        self.assertNotIn(
+            "COPY --chown=cognee:cognee ./cognee /app/.venv/lib/python3.12/site-packages/cognee",
+            dockerfile,
+        )
+        gate = dockerfile.index(
+            "RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /tmp/cognee-build-source --version"
+        )
         imported = dockerfile.index("from cognee_db_workers._kuzu_helpers import")
         self.assertLess(install, gate)
         self.assertLess(gate, imported)
+
+    def test_both_image_gates_and_locks_match_core_source_version(self):
+        version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+        for directory, gate_count in ((ROOT, 2), (ROOT / "cognee-mcp", 1)):
+            with self.subTest(directory=directory):
+                recipe = (directory / "Dockerfile").read_text()
+                gates = [
+                    line
+                    for line in recipe.splitlines()
+                    if line.startswith("RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py ")
+                ]
+                self.assertEqual(len(gates), gate_count)
+                self.assertTrue(all(line.endswith(f" --version {version}") for line in gates))
+                lock = tomllib.loads((directory / "uv.lock").read_text())
+                self.assertEqual(
+                    [p["version"] for p in lock["package"] if p["name"] == "cognee"], [version]
+                )
 
     def test_leftover_package_files_rejected(self):
         # Rationale: copying source files over an existing PyPI wheel installation

@@ -38,7 +38,10 @@ from cognee.shared.logging_utils import get_logger
 from .carried_source import find_carried_source
 from .data_item import DataItem
 from .data_item_to_text_file import data_item_to_text_file
-from .save_data_item_to_storage import save_data_item_to_storage_detailed
+from .save_data_item_to_storage import (
+    local_file_paths_accepted,
+    save_data_item_to_storage_detailed,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle: pipelines imports this package
     from cognee.modules.pipelines.models import PipelineContext
@@ -159,7 +162,7 @@ def _source_uri_from_input(data_item: Any) -> str | None:
     its original URL would otherwise be lost. File and object-storage locators
     are preserved as well; ordinary text input deliberately returns ``None``.
     """
-    literal_text = False
+    literal_text = cognee_path = False
     if isinstance(data_item, DataItem):
         metadata = data_item.external_metadata
         if isinstance(metadata, dict):
@@ -167,12 +170,18 @@ def _source_uri_from_input(data_item: Any) -> str | None:
             if isinstance(explicit, str) and explicit.strip():
                 return explicit.strip()
         literal_text = data_item.literal_text
+        cognee_path = data_item.cognee_path
         data_item = data_item.data
 
     if isinstance(data_item, str) and not literal_text:
         parsed = urlparse(data_item)
         if parsed.scheme.lower() in {"http", "https", "s3", "file"}:
             return data_item
+        if not local_file_paths_accepted() and not cognee_path:
+            # Gate closed: the disk is never asked about a caller's string, so the
+            # recorded source cannot reveal whether a path exists. A path cognee
+            # produced (a cloned repository's file) is its own and keeps its source.
+            return None
         try:
             path = Path(data_item)
             if path.is_absolute() or path.is_file():
@@ -321,16 +330,6 @@ async def ingest_data(
         for data_item in data:
             item_data_id = data_item.data_id if isinstance(data_item, DataItem) else None
             source_uri = _source_uri_from_input(data_item)
-            underlying_data = data_item.data if isinstance(data_item, DataItem) else data_item
-
-            # Migration archives deliberately wrap source text in a literal
-            # DataItem. Preserve that wrapper so URL-looking document content
-            # is stored as text instead of being fetched as an external URL.
-            storage_input = (
-                data_item
-                if isinstance(data_item, DataItem) and data_item.literal_text
-                else underlying_data
-            )
 
             # The incremental wrapper already saved and hashed this item —
             # match by identity first; a path item whose string the in-chain
@@ -338,7 +337,8 @@ async def ingest_data(
             # its (I/O-free) save resolves to.
             carried = find_carried_source(ctx, data_item=data_item)
             if carried is None:
-                stored = await save_data_item_to_storage_detailed(storage_input)
+                # Keep DataItem.literal_text and internal cognee_path provenance.
+                stored = await save_data_item_to_storage_detailed(data_item)
                 carried = find_carried_source(ctx, file_path=stored.file_path) or stored
 
             original_file_path = carried.file_path

@@ -2,7 +2,6 @@ import argparse
 import asyncio
 import base64
 import importlib.metadata
-import importlib.util
 import os
 import sys
 from collections import deque
@@ -23,6 +22,7 @@ from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
+from cognee.modules.operations import remote_caller_scope
 from cognee.modules.storage.utils import JSONEncoder
 
 try:
@@ -266,6 +266,26 @@ def _get_cors_origins() -> list[str]:
     return [o.strip() for o in raw.split(",") if o.strip()]
 
 
+class RemoteCallerMiddleware:
+    """Run everything the HTTP app does as a remote caller's.
+
+    Over sse / streamable http every caller is treated as remote, whatever the
+    bind address, so the server-side path and database gates refuse what
+    they refuse an API request. Every ASGI scope is wrapped, lifespan
+    included: streamable http runs tool calls in tasks its session manager
+    starts from the lifespan, sse in the connection's request. The flag is set
+    from inside the app, so it does not depend on how the server or event
+    loop propagates context. The operation origin stays "mcp".
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        with remote_caller_scope():
+            await self.app(scope, receive, send)
+
+
 def _build_http_app(transport: str, host: str, path: str | None = None):
     """Build the ASGI app for an HTTP-family transport, guard and CORS included.
 
@@ -322,6 +342,7 @@ def _build_http_app(transport: str, host: str, path: str | None = None):
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(RemoteCallerMiddleware)
     return app
 
 
@@ -1159,49 +1180,6 @@ def _agent_scoped_default_dataset() -> str:
     except LookupError:
         pass
     return "main_dataset"
-
-
-def node_to_string(node):
-    node_data = ", ".join(
-        [f'{key}: "{value}"' for key, value in node.items() if key in ["id", "name"]]
-    )
-
-    return f"Node({node_data})"
-
-
-def retrieved_edges_to_string(search_results):
-    edge_strings = []
-    for triplet in search_results:
-        node1, edge, node2 = triplet
-        relationship_type = edge["relationship_name"]
-        edge_str = f"{node_to_string(node1)} {relationship_type} {node_to_string(node2)}"
-        edge_strings.append(edge_str)
-
-    return "\n".join(edge_strings)
-
-
-def load_class(model_file, model_name):
-    model_file = os.path.abspath(model_file)
-
-    # Reject obvious nonsense before we hand the path to the import machinery.
-    # Note: this does not sandbox imports — anyone who can call cognify() with
-    # a custom graph_model_file can already run arbitrary code by construction.
-    # Operators exposing this tool over HTTP/SSE must enforce auth at the
-    # transport layer.
-    if not model_file.endswith(".py"):
-        raise ValueError(f"graph_model_file must be a .py file, got: {model_file}")
-    if not os.path.isfile(model_file):
-        raise ValueError(f"graph_model_file not found: {model_file}")
-
-    spec = importlib.util.spec_from_file_location("graph_model", model_file)
-    if spec is None or spec.loader is None:
-        raise ValueError(f"Could not load module from: {model_file}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    model_class = getattr(module, model_name)
-
-    return model_class
 
 
 def resolve_api_token(cli_token: str | None = None) -> str | None:

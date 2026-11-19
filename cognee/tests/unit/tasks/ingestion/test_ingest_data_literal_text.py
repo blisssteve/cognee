@@ -4,18 +4,12 @@ A document synced from an external source (e.g. an untitled Notion page) or an
 archived document restored via COGX preserve-mode can have content that is just
 a URL or a path that happens to exist on the host.
 
-Under Steve's approved hybrid ingestion architecture:
-1. ``ingest_data`` retains the ``DataItem`` wrapper when ``literal_text=True``
-   (preserving the wrapper for COGX restore and synced documents) and passes
-   it to ``save_data_item_to_storage_detailed(storage_input)``.
-2. Non-literal items unpack to ``underlying_data``, preserving normal routing.
-3. The central helper ``save_data_item_to_storage_detailed`` handles ``literal_text``:
-   - Validates that ``data`` is a string (raising ``IngestionError`` for non-strings).
-   - Stores the string verbatim via ``save_data_to_file_detailed`` without
-     fetching URLs, without treating S3 URIs as external locators, and without
-     reading host files or converting paths to file:// URIs.
-4. Upstream tests must exercise the actual central helper rather than mocks that
-   bypass safety guards.
+``ingest_data`` passes the complete ``DataItem`` to storage so literal content
+and paths produced by Cognee itself retain their distinct provenance.
+The central helper ``save_data_item_to_storage_detailed`` handles ``literal_text``:
+it validates that the payload is a string and writes it verbatim without
+fetching URLs, interpreting S3 locators, or reading host files. The tests use
+the real storage helper with its external I/O mocked.
 """
 
 import importlib
@@ -220,9 +214,7 @@ async def test_literal_text_file_uri_content_is_stored_as_text_not_read():
         pytest.param({"text": "https://example.com/x"}, id="dict"),
         pytest.param(b"https://example.com/x", id="bytes-url"),
         pytest.param(Path("/etc/passwd"), id="path-object"),
-        pytest.param(
-            SimpleNamespace(file=BytesIO(b"bytes"), filename="report.txt"), id="upload"
-        ),
+        pytest.param(SimpleNamespace(file=BytesIO(b"bytes"), filename="report.txt"), id="upload"),
     ],
 )
 async def test_literal_text_rejects_non_string(content):
@@ -311,14 +303,31 @@ async def test_cogx_data_item_wrapper_retention():
     assert isinstance(captured_inputs[0], DataItem)
     assert captured_inputs[0].literal_text is True
 
-    # When literal_text=False, wrapper is unpacked to underlying data or passed along
-    nonliteral_item = DataItem(data="standard markdown text", literal_text=False)
-    captured_nonliteral = []
-    await _run_ingest(
-        nonliteral_item,
-        text_save_mock=text_save_mock,
-        spy_storage_input=captured_nonliteral.append,
-    )
-    assert len(captured_nonliteral) == 1
-    # Under upstream-compatible design, nonliteral_item is passed as DataItem or unpacked
-    assert captured_nonliteral[0] == "standard markdown text" or captured_nonliteral[0] is nonliteral_item
+
+@pytest.mark.asyncio
+async def test_internal_path_retains_provenance_when_caller_paths_are_disabled(
+    tmp_path, monkeypatch
+):
+    cloned_file = tmp_path / "README.md"
+    cloned_file.write_text("cloned repository text")
+    monkeypatch.setattr(storage_module.settings, "accept_local_file_path", False)
+    # Keep the test independent of the configured allowlist. Only the cloned file
+    # may reach path resolution; the same path from a caller must fail at the gate.
+    classified = SimpleNamespace(aget_metadata=AsyncMock(return_value=_metadata()))
+    with (
+        patch.object(storage_module, "resolve_local_path", return_value=cloned_file) as resolve,
+        patch.object(ingest_module, "open_data_file") as opened,
+        patch.object(ingest_module.ingestion, "classify", return_value=classified),
+    ):
+        item = DataItem(data=str(cloned_file), cognee_path=True)
+        captured_inputs = []
+        await _run_ingest(item, spy_storage_input=captured_inputs.append)
+        assert len(captured_inputs) == 1 and captured_inputs[0] is item
+        resolve.assert_called_once_with(str(cloned_file), must_exist=True)
+        opened.assert_called_once_with(cloned_file.as_uri())
+        resolve.reset_mock()
+        opened.reset_mock()
+        with pytest.raises(IngestionError, match="Server-side paths are not accepted"):
+            await _run_ingest(DataItem(data=str(cloned_file)))
+        resolve.assert_not_called()
+        opened.assert_not_called()
