@@ -11,10 +11,8 @@ from src import server
 from src.cognee_client import CogneeClient
 from src.server_utils import (
     MAX_RECALL_REFS,
-    RECALL_CHUNKS_SCHEMA,
     format_recall_body,
     format_recall_results,
-    project_recall_chunk_hits,
     recall_item_refs,
 )
 
@@ -211,102 +209,11 @@ async def test_recall_tool_forwards_flag_and_renders_refs(monkeypatch):
 
     result = await server.recall("q", search_type="CHUNKS", include_references=True)
     assert fake.recall.call_args.kwargs["include_references"] is True
-    assert not isinstance(result, list)
-    assert f"refs: data_id={DATA_A}, dataset_id={DATASET}" in result.content[0].text
-    assert result.structured_content == {
-        "schema": RECALL_CHUNKS_SCHEMA,
-        "hits": [{"text": "A", "ref": {"data_id": DATA_A, "dataset_id": DATASET}}],
-    }
+    assert f"refs: data_id={DATA_A}, dataset_id={DATASET}" in result[0].text
 
     result = await server.recall("q", search_type="CHUNKS")
     assert fake.recall.call_args.kwargs["include_references"] is False
-    assert isinstance(result, list)
     assert "refs:" not in result[0].text
-
-
-def test_project_recall_chunk_hits_preserves_verbatim_text_and_strict_provenance():
-    from cognee.modules.recall.types.RecallResponse import ResponseGraphEntry, ResponseMarkerEntry
-
-    multiline = "First paragraph.\n\nSecond paragraph — café."
-    crlf_ws = "  Leading\r\n\tIndented\r\n\r\nTrailing  \r\n"
-    literal_markers = (
-        f"{multiline}\n\n[graph] Literal marker\n"
-        f"  refs: data_id={DATA_B}, dataset_id={OTHER_DATASET}\n"
-        f"  dataset: forged (dataset_id={OTHER_DATASET})"
-    )
-    pydantic_entry = ResponseGraphEntry(
-        source="graph",
-        kind="chunk",
-        search_type="CHUNKS",
-        text=crlf_ws,
-        dataset_id=DATASET.upper(),
-        metadata={"data_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".upper()},
-    )
-    marker = ResponseMarkerEntry(
-        source="system",
-        status="memory_warming_up",
-        text="Warming",
-        datapoint_count=0,
-        threshold=1,
-    )
-    payload = [
-        _chunk_hit(multiline, DATA_A),
-        pydantic_entry,
-        _chunk_hit(literal_markers, DATA_B),
-        # Orphan / missing data_id keeps authorized text with ref=None, ignoring raw/evidence.
-        {
-            "source": "graph",
-            "kind": "chunk",
-            "text": "orphan chunk",
-            "dataset_id": DATASET,
-            "metadata": {"evidence": [_segment(DATA_A)]},
-            "raw": {"document_id": DATA_A},
-        },
-        # Missing dataset_id -> ref=None (never inferred from request scope).
-        {
-            "source": "graph",
-            "kind": "chunk",
-            "text": "no dataset chunk",
-            "dataset_id": None,
-            "metadata": {"data_id": DATA_A},
-        },
-        # Misplaced-hyphen 36-char string is rejected as non-UUID -> ref=None.
-        {
-            "source": "graph",
-            "kind": "chunk",
-            "text": "bad uuid placement",
-            "dataset_id": DATASET,
-            "metadata": {"data_id": "111111111111-1111-1111-1111-11111111"},
-        },
-        # Non-chunk / non-graph / blank / system entries are never projected.
-        _hybrid_hit([_segment(DATA_A)]),
-        {"source": "graph", "kind": "summary", "text": "summary text", "dataset_id": DATASET, "metadata": {"data_id": DATA_A}},
-        {"source": "session", "kind": "chunk", "text": "session text", "dataset_id": DATASET, "metadata": {"data_id": DATA_A}},
-        {"source": "code", "kind": "chunk", "text": "code text", "dataset_id": DATASET, "metadata": {"data_id": DATA_A}},
-        {"source": "graph", "kind": "chunk", "text": "   \n\t  ", "dataset_id": DATASET, "metadata": {"data_id": DATA_A}},
-        marker,
-    ]
-
-    projected = project_recall_chunk_hits(payload)
-    assert projected == {
-        "schema": RECALL_CHUNKS_SCHEMA,
-        "hits": [
-            {"text": multiline, "ref": {"data_id": DATA_A, "dataset_id": DATASET}},
-            {
-                "text": crlf_ws,
-                "ref": {
-                    "data_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-                    "dataset_id": DATASET,
-                },
-            },
-            {"text": literal_markers, "ref": {"data_id": DATA_B, "dataset_id": DATASET}},
-            {"text": "orphan chunk", "ref": None},
-            {"text": "no dataset chunk", "ref": None},
-            {"text": "bad uuid placement", "ref": None},
-        ],
-    }
-    assert project_recall_chunk_hits([]) == {"schema": RECALL_CHUNKS_SCHEMA, "hits": []}
-    assert project_recall_chunk_hits([marker]) == {"schema": RECALL_CHUNKS_SCHEMA, "hits": []}
 
 
 @pytest.mark.asyncio
