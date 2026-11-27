@@ -5,10 +5,78 @@ description: Use when cognee is slow, expensive, or hitting rate limits — spee
 
 # Tune cognee's performance
 
-**The LLM is the bottleneck.** Building the graph costs two LLM calls per
-chunk (graph extraction and summarization), and almost every other tuning
-question comes down to how many of those calls run, how fast, and on which
-model. Database and embedding work is small next to that.
+Measure the selected pipeline before naming its bottleneck. The ordinary generative path performs graph extraction plus separate summarization, but deterministic summaries and local extraction can remove those LLM operations. OCR, embeddings, database writes and index construction can then dominate; do not assume they are negligible.
+
+## Preserve the user's benchmark scope
+
+- When Steve identifies an existing isolated dataset, test that dataset directly after confirming its UUID and backend route. Do not expand an indexing diagnostic into a new restore, synthetic ingestion, UI/MCP deployment, reboot test or production cutover.
+- Apply explicit resource authorization to the actual runner, not merely the delegation prompt. If Steve permits full use of a dedicated host, remove artificial CPU/RAM caps while retaining telemetry and an agreed timeout; distinguish host capacity from the memory actually exposed to WSL.
+- Keep routine heartbeat replies quiet unless a stage completes, a failure occurs or a decision is needed. Report meaningful milestones rather than narrating unchanged memory samples each minute.
+
+## Interpret long-running benchmark telemetry conservatively
+
+- Read stage events before naming the current phase or declaring progress. Container memory growth does not prove matrix traversal progress, result-buffer accumulation, remaining work or proximity to completion; report those as hypotheses unless independently instrumented.
+- Distinguish configured CPU/thread availability from measured utilisation. A host exposing many CPUs does not prove a single graph query uses them, and a single CPU sample does not prove its entire execution is serial.
+- Attribute concurrent stage timing at the blocking call boundary. If an async wrapper performs synchronous I/O and later yields, another task may run before its end event; do not present that inclusive interval as pure query or deserialization time. Record synchronous-call duration separately from coroutine wall time and event-loop lag.
+- Verify benchmark completeness with independent expected counts and result-size settings before claiming parity. Equality on a truncated slice or partial entity pilot does not establish full-dataset equivalence; replacing Falkor edges with PostgreSQL ledger rows is a different data-source experiment until exact scope, identities, properties and freshness are reconciled.
+- Label timeout outcomes precisely: distinguish database query timeout, total harness wall-clock termination and OOM. Stopping the client container need not cancel an executing database query; verify server activity has returned to baseline before starting another benchmark. Do not describe a harness-killed run as a completed build.
+- Keep ordinary heartbeat responses brief and surface only meaningful milestones, failures or decisions. Do not narrate a speculative explanation for every memory sample.
+
+## Isolated large-dataset benchmark discipline
+
+- Before a costly run, compile the harness, smoke-test its transport, and verify imports and function signatures against installed source. Require expected stage-completion events: successful setup or an early return is not benchmark completion. Verify the exact dataset UUID and backend routes before execution, and label test API health separately from production.
+- Distinguish per-query deadlines from the whole-run deadline; an overall cutoff can terminate a retry before its allotted query time expires. Report the actual reason rather than claiming the longer query budget was exhausted.
+
+- Keep indexing and performance diagnostics strictly scoped to the bottleneck under test: when an isolated copy of a real dataset already exists, benchmark directly against it instead of creating synthetic datasets or expanding into UI, MCP, or cutover work.
+- Choose resource limits for the experiment with the user's authorization. When unrestricted use of a dedicated host is explicitly approved, remove diagnostic CPU/RAM throttles while retaining telemetry and an explicit wall-clock policy. Report WSL/Docker-visible resources separately from physical host specifications. Internal networking, offline LLM/embedding endpoints and a pre-persistence boundary address different safety risks; they do not establish benchmark completeness.
+- In standalone container probes against Cognee images, explicitly import community adapter registrations (for example `import cognee_community_hybrid_adapter_falkor.register`) and patch restored `dataset_database` hostnames in memory rather than mutating database rows. Hand environment secrets to Docker through a mode-`0600` temporary `--env-file` with reliable unlink cleanup, or an inherited memfd: `/proc/self/fd/...` requires preserving that descriptor in the Docker subprocess with `pass_fds`. Never print the environment values.
+- When transferring diagnostic scripts over Windows OpenSSH into WSL (`ssh ... 'wsl.exe -d ...'`), stream payloads over `stdin` rather than inline `-c` base64 arguments—Windows `cmd.exe` rejects command lines exceeding 8,191 characters.
+
+## Validate large-graph benchmark completeness
+
+- Inspect FalkorDB `RESULTSET_SIZE` and query timeouts before interpreting a successful loader run. Server-side row caps can silently truncate results; compare returned node/edge counts with independent, identically scoped counts and reject incomplete runs as correctness failures.
+- Treat a PostgreSQL-ledger substitution as a different data source, not a proven equivalent optimization. Require full scoped coverage and output-parity evidence against the live graph before recommending replacement; partial-sample overlap does not establish equivalence.
+- Separate a supervisor's wall-clock termination, a database query timeout and OOM. Inspect stop reason and `OOMKilled`, then check whether a server-side query remains active after the client exits. Killing its diagnostic container does not prove query cancellation or graceful cleanup.
+- Read phase events before reporting progress. Memory growth or a plateau cannot establish traversal progress, response-buffer contents or proximity to completion. Health checks on a separate API process also do not prove that the diagnostic code would leave its own API event loop responsive.
+- Avoid putting `await` points inside synchronous query-timing intervals when sibling node/edge tasks can run there: their work can inflate another query's elapsed time and misattribute event-loop lag. Measure query execution, response parsing and total phase duration separately.
+
+## Preserve retrieval scoring contracts
+
+Before changing vector precision for speed, trace candidate selection, selected distance, final reranking and downstream thresholds separately. An HNSW expression index on `halfvec` can already serve `ORDER BY` while `SELECT` deliberately computes full-precision cosine for the returned candidates. Retain exact scores and reranking unless a reviewed quality evaluation explicitly accepts changing them; matching a few top IDs does not validate threshold-boundary behavior. Do not claim a target-list halfvec cast avoids de-TOAST: it can still read the heap vector. Benchmark the actual adapter and inspect generated SQL before diagnosing an index bypass.
+
+For A/B timing, randomize execution order, distinguish process warm-up from storage-cache state, and use identical recorded vectors against the same UUID database. A later candidate run is not a controlled cold-cache comparison. Report planner settings the application forces, and label prerecorded-vector replay separately from live embedding/API acceptance.
+
+## Controlled pgvector index completion
+
+For incomplete HNSW builds, follow `references/pgvector-index-validation.md`: inspect active builds first, identify missing versus invalid indexes, run one bounded build at a time with measured session-local resources, then prove the actual application query uses the index. Never equate a valid index with an accelerated retrieval path. Compare the same dataset UUID database, table, embedding space and query vectors on both hosts; legacy core vector tables are not interchangeable with per-dataset stores.
+
+## Safety gate for migration retry optimizations
+
+Trace repeated missing-database messages to the migration runner before changing memory-query scoping: a fleet-wide migration scan can retry unrelated mappings even when retrieval supplies an exact UUID. Do not use a process-global cached success or failed-ID list as authorization across changing database, backend-access-control or mapping contexts. Reproduce failure-A followed by target-B and success-A followed by target-B, including asynchronous changes and concurrent callers, before accepting suppression. A best-effort `migration_last_error` field is diagnostic evidence, not an authoritative permission to write: absence of a recorded failure does not prove readiness. Preserve target-specific fail-closed guards and errors; do not create empty databases or clear stale mappings merely to silence retries. If safe retry-state persistence cannot be established, leave retry behavior unchanged and disclose the remaining noise rather than deploying a cooldown that can fail open.
+
+## Graph-work mitigations and replay
+
+Trace each expensive improve stage into the installed adapter before changing it: a typed node projection can still be costly, but distinguish it from a truly unfiltered projection and do not attribute a large response to a particular caller without request or stack evidence. Where supported by the exact runtime, `IMPROVE_STAGES_DISABLED=global_context_index` is a reversible, stage-specific containment option; obtain approval for the API-only recreation, preserve `CACHING`, then verify actual stage configuration, UUID-scoped retrieval and health latency. Report the global routing/index refresh as paused—not completed—and track a controlled rebuild: disabling the stage does not guarantee skipped work will replay. Confirm cache retention before promising lossless recovery.
+
+Do not call an implementation bounded merely because a query returns `LIMIT` rows or paginates by an ID: inspect the execution plan for traversal, sorting and filtering before the limit, account for high-degree nodes and large properties, and enforce an actionable fail-fast policy rather than silently truncating or clearing prior summaries. Prove shared-entity, stale-summary cleanup and dataset-isolation semantics before enabling a replacement loader.
+
+## Diagnose an overloaded service
+
+1. Capture a timestamped, bounded log window, repeated direct API health latency, per-container CPU/RSS and restart state; distinguish a slow or timed-out request from a healthy Docker status, and do not claim worker saturation as the root cause without request or stack evidence.
+2. Correlate timeout timestamps with PostgreSQL activity and lock waits and FalkorDB slowlog query shapes. Report statement duration and response-byte observations separately from request attribution; a slow query or large transfer alone does not identify the active caller. Do not reproduce a full-graph scan merely to diagnose it.
+3. Trace the exact caller through the runtime adapter: inspect whether graph nodes and edges are materialized before dataset/document filtering in Python. A type-filtered node query is not an unfiltered result even if its execution may scan broadly; ID-filtered methods are not necessarily bounded when they return every adjacent edge. Scope and paginate at the backend while preserving graph topology, empty-result semantics, provenance, and session-memory behavior; prove parity with isolated tests before deployment.
+4. Investigate repeated migration errors separately from graph pressure: compare each dataset UUID and its physical backend to stored migration state. If the migration completion flag is set only on universal success, unrelated writes can repeatedly retry a failed dataset. Any backoff must preserve target-specific ACL-aware write denial, retry after recovery, and concurrency correctness; never clear errors, fabricate databases, or remove mappings just to stop retries.
+5. Distinguish host disk exhaustion from a PostgreSQL container's `/dev/shm` limit before diagnosing HNSW index failures. Verify which indexes exist and whether exact/full-scan fallback is working; changing container memory or retrying index builds requires a reviewed maintenance plan. If Steve is managing disk space elsewhere, coordinate ownership and avoid concurrent cleanup or changes to backups and volumes.
+
+## Choosing cheaper extraction
+
+1. Pin the installed code and upstream snapshot, then trace extractor selection, actual default checkpoint, relation mapping and summary generation. Report source support, optional-runtime installation, selected production configuration and observed execution separately; supported does not mean enabled. Verify current names before suggesting `extractor="gliner"` or `extractor="gliner_demo"`.
+2. Compare the existing low-cost options before proposing an upgrade or custom integration. Check whether `summary_method="from_extraction"` removes a separate generative summary call. Trace whether the local GLiNER runtime extracts both entities and relations; do not assume a separate GLiREL stage or mistake credential-based automatic selection for confidence-based escalation.
+3. Match each candidate to its contract: schema-guided span/entity/relation extraction, bounded typed judgments, or open-ended generative graph extraction. A decision model such as Jev can validate/select discovered candidates but cannot be assumed to generate arbitrary entity strings. A hosted span extractor requires explicit field descriptions, response mapping and source-offset handling; merely replacing `LLM_MODEL` does not satisfy Cognee's graph-output contract.
+4. Evaluate a labelled representative corpus before switching. Measure entity and relation precision/recall, endpoint resolution, negation, temporality, source attribution, dropped relations, latency and total cost. Preserve existing production data and use an isolated dataset with verified identity/ACL. Do not send private clinical or business text to a hosted service without approval.
+5. For reading recommendations, prefer the model author's architecture/benchmark write-up plus Cognee's actual integration guide. Identify vendor-authored results, model generation and NER-versus-complete-graph scope; do not extrapolate entity F1 to clinical relationship quality. Inspect executable examples for global prune/reset before recommending them.
+
+Treat local extraction as avoiding generative extraction/summary token charges, not as free ingestion: parsing, model downloads, CPU/GPU, embeddings, storage, querying and later enrichment remain. Quote hosted prices and cookbook results as vendor/sample figures rather than measured savings. Span confidence is not calibrated factual correctness; verify source slices and evaluate Unicode offset conventions. Record an untested cascade as a design candidate, not a validated workflow.
 
 ## Use it
 

@@ -11,6 +11,16 @@ permission (`read`, `write`, `delete`, `share`) on a dataset. With access
 control on (the default), each user+dataset pair also gets its own graph and
 vector databases.
 
+## Design private staff memory and shared knowledge
+
+1. Choose dataset boundaries by ownership, audience, authority and retention before choosing storage or splitting by size. Treat Steve's preference for smaller per-staff memories plus shared domain datasets as a design direction, not authorisation to create datasets or migrate the canonical dataset.
+2. Use separate authenticated identities and verify backend access control, exact dataset UUID routing and effective grants. Do not distribute one privileged key across staff: caller-side filters cannot enforce isolation against that credential.
+3. Default personal writes to the staff member's private dataset. Give shared reference datasets read access by default and promote reviewed knowledge through designated publishers; private conversation-derived facts must not silently become shared policy.
+4. Build an explicit authorised dataset allowlist for each retrieval. Unscoped recall can span all readable datasets; node sets are overlapping retrieval labels, not permission walls, and shared entities/edges can cross label groupings.
+5. Retrieve separately from permitted datasets and retain dataset/source attribution when synthesising across them. Do not describe application-level synthesis as a connected cross-dataset graph traversal.
+6. Test two identities for private isolation, shared reads, denied writes, controlled publishing and revocation before rollout. A graph per staff member does not imply a database server per staff member. Verify actual storage provisioning rather than assuming a grantee receives an independent copy of an owner's shared graph.
+7. If local replication is proposed, audit database-file contents separately from dataset ACLs, because a shared relational catalog may contain other users' metadata. Revoking remote access cannot guarantee erasure of already downloaded offline data; define device encryption, retention and deletion policy before replicating sensitive records.
+
 ## Use it
 
 ### Act as a user in the SDK
@@ -115,6 +125,8 @@ Full walkthrough: `examples/demos/permissions/user_permissions_and_access_contro
 | `POST /roles` · `DELETE /roles/{role_id}` · `GET /tenants/{tenant_id}/roles` | Manage roles |
 | `POST` / `DELETE /users/{user_id}/roles` | Add/remove a role member |
 | `GET /tenants/{tenant_id}/roles/{role_id}/users` · `GET /tenants/{tenant_id}/roles/users/{user_id}` | Role members; a user's roles (404 if not a member) |
+
+Verify a grant without writing sample data: authenticate as the recipient, query `GET /api/v1/permissions/principals/{principal_id}/datasets?permission_name=<permission>` for each expected and excluded permission, and match the exact dataset UUID in each result. Also check the recipient's dataset listing for `read` visibility; a successful grant request alone does not show what the recipient can currently see in their active workspace.
 
 ### Turning access control off
 

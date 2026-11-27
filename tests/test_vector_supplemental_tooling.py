@@ -330,13 +330,14 @@ if bin_name == "docker":
                 write_state(st); sys.exit(0)
         sys.exit(1)
     if args[:1] == ["run"]:
-        name = None; labels = {}; ports = []; env = {}
+        name = None; labels = {}; ports = []; network = None; env = {}
         i = 1
         while i < len(args):
             a = args[i]
             if a == "--name": name = args[i + 1]; i += 2; continue
             if a == "--label":
                 k, _, v = args[i + 1].partition("="); labels[k] = v; i += 2; continue
+            if a == "--network": network = args[i + 1]; i += 2; continue
             if a == "-e":
                 k, _, v = args[i + 1].partition("="); env[k] = v; i += 2; continue
             if a == "-p": ports.append(args[i + 1]); i += 2; continue
@@ -345,9 +346,9 @@ if bin_name == "docker":
         cid = "ctr-" + (name or "x")
         st["containers"][cid] = {"name": name, "id": cid, "labels": labels,
                                  "image": image, "image_id": scenario.get("prod", {}).get("image_id", ""),
-                                 "ports": ports, "env": env}
+                                 "ports": ports, "network": network, "env": env}
         write_state(st)
-        log("container_run", name=name, image=image, labels=labels, ports=ports, env=env, id=cid)
+        log("container_run", name=name, image=image, labels=labels, ports=ports, network=network, env=env, id=cid)
         emit(cid + "\n"); sys.exit(0)
     if args[:1] == ["rm"]:
         target = args[-1]
@@ -508,6 +509,9 @@ os.execv("{sys.executable}", ["{sys.executable}"] + args)
 """
         py.write_text(py_wrapper)
         py.chmod(0o755)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s:
+            _s.bind(("127.0.0.1", 0))
+            self.free_port = _s.getsockname()[1]
         self._shutil = shutil
 
     def env(self):
@@ -516,6 +520,7 @@ os.execv("{sys.executable}", ["{sys.executable}"] + args)
         env["FAKE_SCENARIO"] = str(self.scenario_path)
         env["FAKE_STATE"] = str(self.statedir)
         env["FAKE_LOG"] = str(self.log_path)
+        env.setdefault("RESTORE_SUPPLEMENTAL_PG_PORT", str(self.free_port))
         return env
 
     def events(self, kind=None):
@@ -919,7 +924,8 @@ class RestoreTests(unittest.TestCase):
                 self.assertFalse(e.get("failed"))
             runs = rt.events("container_run")
             self.assertEqual(len(runs), 1)
-            self.assertEqual(runs[0]["ports"], ["127.0.0.1:55433:5432"])
+            self.assertEqual(runs[0]["ports"], [])
+            self.assertEqual(runs[0]["network"], "none")
             self.assertNotIn("POSTGRES_PASSWORD", runs[0]["env"])
             self.assertEqual(runs[0]["env"].get("POSTGRES_HOST_AUTH_METHOD"), "trust")
             receipt = json.loads((run_dir / "restore-receipt.json").read_text())
@@ -1045,13 +1051,11 @@ class RestoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             run_dir = self._make_run_dir(td)
             srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            try:
-                srv.bind(("127.0.0.1", 55433))
-                srv.listen(1)
-            except OSError:
-                self.skipTest("cannot bind 55433 for test")
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            occupied_port = srv.getsockname()[1]
             with srv:
-                rt, proc = self._apply(run_dir)
+                rt, proc = self._apply(run_dir, extra={"args": ["--port", str(occupied_port)]})
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn("already in use", proc.stderr)
                 self.assertNotIn("container_run", {e["event"] for e in rt.events()})
@@ -1187,9 +1191,10 @@ class StaticContractTests(unittest.TestCase):
         self.assertIn("index .Config.Labels", src)
         self.assertIn("index .Labels", src)
 
-    def test_restore_binds_loopback_only_and_default_55433(self):
+    def test_restore_isolates_network_none_and_default_55433(self):
         src = RESTORE.read_text()
-        self.assertIn('"127.0.0.1:${PG_PORT}:5432"', src)
+        self.assertIn("--network none", src)
+        self.assertNotIn('"127.0.0.1:${PG_PORT}:5432"', src)
         self.assertIn(":-55433", src)
 
     def test_restore_receipt_written_on_both_paths(self):

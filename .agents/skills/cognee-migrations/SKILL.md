@@ -14,6 +14,32 @@ cognee has **two migration chains**, run together:
 
 ## Use it
 
+### Temporary old-runtime recovery
+
+When an older runtime must serve an already-newer relational schema, preserve the truthful Alembic head and restore only the required legacy schema contract. Use a separately reviewed, identity-bound relational-only startup bypass rather than disabling all automatic migrations: the latter can also disable dataset write guards. Keep backend access control enabled, verify the effective startup path and recorded deployment-version branch, and prove existing dataset guards remain active. Read `references/compatibility-repairs.md` before proposing this transitional recovery; a compatibility shim is not an upgrade or a permanent deployment configuration.
+
+### Recovery acceptance gates
+
+Treat database compatibility, application startup, authenticated retrieval, safe mutation and restored automation as separate gates. A health endpoint can report ready while operation logging fails; an ORM test or read-only rescue endpoint does not establish normal API/MCP recovery. Keep a single explicit checklist and continue execution through the requested recovery scope, reporting partial availability accurately rather than restarting the review cycle after every subagent result.
+
+Review every generated execution wrapper as well as its SQL: reject cloned cluster identifiers, dynamically accepted target identities, host paths passed to container-local `psql -f`, and freeze flags that accept any nonempty value. Read the real target identity independently, bind it inside the mutation transaction, and pass SQL via stdin when it remains on the host. See `references/compatibility-repairs.md` for the validated additive-repair recipe and service-boundary checks.
+
+### Isolated upgrade acceptance
+
+Before a production cutover, run the exact candidate against identity-bound restored stores and compare before/after graph counts, vector rows and metadata. Treat data-chain revision, adapter-storage synchronization and recorded application version as separate checkpoints: reaching the chain head does not prove adapter index building finished. Never infer a stall from a quiet wrapper log or an API healthcheck on a Python-only probe; inspect database activity and index-build progress first.
+
+Preflight the complete offline fixture configuration before launching a long run, including embedding dimensions and tokenizer assets, so initialization does not unexpectedly download models or call paid inference. Keep one execution owner; delegate small bounded reviews with clear inputs and acceptance criteria, and investigate repeated harness failures directly rather than restarting broad delegation cycles.
+
+Separate probe outcome, wrapper/reporting outcome and cleanup outcome. Preserve raw evidence before cleanup, parse exactly one complete structured receipt, and recover a reporting-only failure from retained evidence without rerunning expensive migrations. Label recovered receipts explicitly and preserve the original failure record. Report the crux first: actual database progress or verified result, remaining gate, and production state; never call a partial gate an upgrade completion.
+
+Before executing a deployment wrapper, verify every snapshot table against the live catalog (`SELECT to_regclass('public.<table>')`) and derive the expected Alembic head from the pinned candidate's migration definitions, not release-number guesses. Compare preserved entity/vector/graph counts separately from migration versions: schema revisions can legitimately change, while an older application can already be serving a newer stamped schema. Record both heads and assert the independently established target after migration.
+
+Reproduce each review finding against the exact reviewed file and a focused test before applying its proposed fix. A reviewer can cite nonexistent code or an unrelated migration revision; preserve the review, distinguish confirmed blockers from disproven claims, and verify the final artifact rather than accepting the verdict or running unchanged baseline tests.
+
+Mark a failed create/start call as an uncertain candidate-start attempt until actual container identity, start time and database state resolve it; Compose can partially start a candidate before returning nonzero. Do not automatically resume old code merely because the deployment command failed. Restrict automatic pre-candidate recovery to independently verified original container IDs/images and their recorded restart policies, and stop the maintenance-hold refresh thread before removing its sentinel so it cannot recreate the hold after successful recovery.
+
+Read [offline fixture acceptance](references/offline-fixture-acceptance.md) for configuration, database progress queries and receipt recovery.
+
 ### They run by themselves
 
 `run_migrations()` applies the relational chain first, then the data chain.
@@ -33,6 +59,15 @@ turns off all automatic runs; then run `cognee-cli upgrade` yourself.
 Concurrent processes are serialized by a migration lock: a Postgres advisory
 lock (works across hosts) or a file lock next to the SQLite DB (one host
 only).
+
+### Contain an application/schema mismatch before repair
+
+1. Read schema state directly through a read-only database connection and compare it with the exact running application's models and startup code. A healthy HTTP endpoint does not prove operation safety: exercise representative reads and event/session recording only after repair is reviewed and isolated.
+2. Freeze application and SDK writers with approval; keep database engines running. Inspect reconcilers, timers and backup cleanup before relying on a maintenance sentinel: its freshness may expire or another job may remove it. Record original container restart policies and relevant job/timer states before changing them. For a reconciler that revives exited restart-policy containers, temporarily set only the affected app containers to `--restart=no` and verify both their exited state and effective policy; stop the relevant timer/service and pause writer jobs when necessary. A Compose recreation or explicit start can bypass this freeze, so retain one mutation owner and prohibit competing deployment work. Verify remaining database activity and distinguish preservation `pg_dump` connections from application writers. Restore only recorded prior automation states after recovery acceptance, not indiscriminately.
+3. Preserve distinct pre-change and incident-state dumps with checksums and restore verification; never overwrite the only pre-migration copy. Wait for the dump process to exit successfully before handing the archive to a restore worker; a growing file is not a completed backup. A readable `pg_restore -l` proves only archive-table-of-contents readability, not a successful restore. Restore into a fresh isolated database and verify schema, row counts and identity mappings; do not reuse a deliberately altered fixture clone as full-fidelity incident evidence. Check free space before duplicating large archives or databases. Keep graph/vector consistency and post-backup writes in view before considering a whole-database restore.
+4. Rehearse any repair against an incident-state clone and review it independently before production. Use [identity-bound compatibility repairs](references/compatibility-repairs.md) for fail-closed target checks, transactional fingerprints and negative tests. A proposed additive compatibility column is not a validated recovery until the exact old runtime reads/writes, startup and restart behaviour pass on the clone. Inspect both the running image and its effective source mounts, not just the checkout or image digest: a host bind can hide packaged code, and an old Alembic script set may reject a newer stored revision even after the missing column is restored. Review entrypoint migration execution separately from application lifespan and first-write hooks; bypassing only one entry point does not prevent the others. If considering `ENABLE_AUTO_MIGRATIONS=false`, trace its effect on both startup and write guards in that exact image; disabling migration execution can also bypass failed-dataset write protection. Do not resume writes to unverified datasets without an independently enforced restriction. Preserve newer association tables and inspect cardinality before backfill; do not choose arbitrary values for multi-valued mappings.
+5. Keep migration markers truthful. Do not blindly downgrade, stamp backward, clear dataset failures or reset the global marker to make the old app appear healthy. Inspect both migration chains and the candidate's down functions: JSON-key deletion can be irreversible, and a many-to-many association cannot always downgrade to one column without loss.
+6. If old and new session representations coexist temporarily, designate a single writer generation and define a frozen reconciliation before a later upgrade. Restoring a legacy column does not make old writers populate the new association table, and an already-stamped migration will not automatically repeat its copy. Avoid adding untested bidirectional triggers as an incident shortcut. Define reconciliation for reassignment, nulling and deletion as well as insertion; an insert-only union leaves stale associations behind. Preserve a frozen association baseline so later reconciliation can detect conflicts rather than invent authority. Preserve preexisting and newly introduced error markers separately; counts of failed dataset migrations alone prove neither corruption nor safety. Keep the upgrade blocked until recovery is verified, and document unresolved historical-data recovery separately from service restoration.
 
 ### Check and repair
 
@@ -56,6 +91,12 @@ cognee-cli stamp <head|base|slug> [--dataset UUID ...] [--force]
   database's data drifted from its stamp (for example after restoring a
   backup); the chain is idempotent and converges it.
 - `upgrade` runs even with `ENABLE_AUTO_MIGRATIONS=false`.
+
+### Repeated migration failures and retry suppression
+
+Correlate repeated missing-catalog errors with exact dataset UUIDs, mappings, owners, activity and existing failure state before proposing cleanup; duplicate dataset names are not identity, and inactivity alone does not establish retirement. Keep failed targets blocked and preserve their mappings and errors until their owner and lifecycle are verified.
+
+Do not deploy a process-wide cooldown that returns cached failed UUIDs or cached success across a change of effective database, ACL mode or dataset mappings: the write guard could authorize a different target using stale results. Do not treat a missing `migration_last_error` as proof of success unless failure recording and reads are authoritative and fail closed; best-effort audit bookkeeping can itself fail. A safe retry design must establish current target identity and effective user/ACL, preserve target-specific blocking, coordinate concurrent runs and cancellation, and test scope changes, explicit retry and recovery. If these guarantees cannot be demonstrated, leave the existing behavior intact rather than trade safety for quieter logs.
 
 ### A write is blocked
 

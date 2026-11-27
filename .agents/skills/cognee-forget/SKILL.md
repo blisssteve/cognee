@@ -5,19 +5,16 @@ description: Use when removing data from cognee memory with forget() in the SDK,
 
 # Remove data with forget()
 
-`forget()` is cognee's one deletion API. It removes one document, a whole
-dataset, or only the derived memory (graph + vectors) while keeping the raw
-files. Deletion cannot be undone, so the workflow is always **find, read,
-confirm, then delete**.
+`forget()` removes one document, a whole dataset, or only the derived memory (graph + vectors) while keeping the raw files. The dataset router also exposes an exact-ID deletion route. Deletion cannot be undone: **find, read, confirm, delete, then verify**.
 
 > **Hard limits for agents**
 > - Delete only what the user asked to forget. Identify it by reading the
 >   content first; never guess from a file name alone.
 > - Confirm the exact items with the user before deleting, unless they
 >   already named exact ids.
-> - The widest deletion you may run is `forget(everything=True)`, and only
->   when the user explicitly asks to wipe all of their memory. Never use any
->   other reset or wipe mechanism to delete data.
+> - For Steve's deployments, use dataset-scoped operations only. Never use
+>   `forget(everything=True)`, collection-wide `DELETE /api/v1/datasets`, or
+>   any global reset/prune for dataset cleanup.
 
 ## Use it
 
@@ -79,7 +76,6 @@ candidates (name + a short preview) before deleting.
 | One document's memory only | `forget(dataset="name", data_id=..., memory_only=True)` | That document's raw file and row |
 | One document and your own search history | `forget(data_id=..., dataset_id=..., clean_history=True)` | Nothing of that document; the caller's recorded questions and answers are gone in every dataset, other users' stay |
 | Only your own search history | `forget(clean_history=True)` | All data; only the caller's recorded questions and answers are deleted |
-| Every dataset the user can delete | `forget(everything=True)` | Nothing, in any dataset the user has `delete` on in the current tenant (shared ones included). Only on explicit request (see the hard limits) |
 
 Return values: `{"data_id", "dataset_id", "search_history_removed", "status"}`
 for a document, `{"dataset_id", "search_history_removed", "status"}` for a
@@ -104,9 +100,9 @@ keys both work: `{"datasetId": "...", "dataId": "..."}`,
 `{"dataset": "name", "memoryOnly": true}`, `{"everything": true}`. Invalid
 combinations return 422.
 
-**CLI:** `cognee-cli forget --dataset NAME | --dataset-id UUID
-[--data-id UUID] [--memory-only]`, or `--everything` / `--all`. The CLI
-**does not ask for confirmation**; confirm with the user first.
+**Retire an explicitly approved empty duplicate:** Match the old and retained UUIDs and owner IDs in fresh authenticated listings; never select by name alone. Recheck `GET /api/v1/datasets/{old_uuid}/data/count` immediately before deletion and stop if the count is nonzero or unclear. Authenticate as the principal with delete rights on the old copy and use `DELETE /api/v1/datasets/{old_uuid}` if exposed in live OpenAPI, or exact-ID `POST /api/v1/forget` as above. Re-list under the affected identities to verify that only the old UUID disappeared and the retained UUID and its expected grants are intact. If a delete response is ambiguous, verify state before retrying.
+
+**CLI:** `cognee-cli forget --dataset-id UUID [--data-id UUID] [--memory-only]`. The CLI **does not ask for confirmation**; confirm with the user first.
 
 ## Pitfalls
 

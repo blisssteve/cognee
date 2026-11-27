@@ -1,9 +1,24 @@
 ---
 name: cognee-custom-pipelines
-description: Use when building your own cognee processing — writing custom tasks, chaining them into a pipeline with run_custom_pipeline or the lightweight run_pipeline (from cognee.pipelines import run_pipeline), storing custom DataPoints with add_data_points, running custom enrichment over the existing graph, checking pipeline run status, or debugging how data flows between tasks (batch_size, data_per_batch, ctx, Drop, enriches).
+description: "Use when extending Cognee pipelines. Verify safe execution."
+version: 1.1.0
+author: Hermes Agent
+license: MIT
+metadata:
+  hermes:
+    tags: [cognee, pipelines, ingestion, validation]
+    related_skills: [cognee-operations, multimodal-document-ingestion]
 ---
 
 # Custom tasks and pipelines
+
+## Isolated custom-workflow acceptance
+
+Before importing Cognee, point `COGNEE_ENV_FILE` to an existing empty file and set the actual unprefixed backend settings and roots; clearing environment variables alone lets dotenv fill them back in. Verify resolved graph, vector and relational paths before opening engines. Keep local enhancements explicitly selected and separate from stock pipelines. See `references/offline-page-workflow.md` for the tested replay pattern and its limits.
+
+Resolve the exact imported pipeline function before wiring async code: the deferred `operations.run_pipeline` API takes bound steps, while the orchestration API in `operations.pipeline` has different arguments and execution semantics. Use one event loop, await each phase, and inspect the installed signatures rather than mixing the two APIs.
+
+Prove acceptance with execution, not percentage-complete handoffs: persist, rerun and inspect stored identities/links and modality row counts; query through the real adapter and hydrate the original evidence. Distinguish saved-vector replay from live OCR/embedding integration, and source-qualified IDs from actual tenant authorization.
 
 Everything cognee does runs as a **pipeline**: an ordered list of **tasks**,
 each a plain Python function whose output feeds the next one. `remember()`

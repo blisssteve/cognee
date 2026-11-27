@@ -46,6 +46,8 @@ TOOL_NAME="cognee_vector_supplemental_backup.sh"
 TOOL_VERSION="1.0.0"
 MANIFEST_SCHEMA_VERSION=1
 MODE="dry-run"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BOUNDED_IO_BIN="${BOUNDED_IO_BIN:-$SCRIPT_DIR/cognee_bounded_io.py}"
 
 DOCKER_BIN="${DOCKER_BIN:-docker}"
 DF_BIN="${DF_BIN:-df}"
@@ -579,31 +581,206 @@ capture_one_db() { # $1=db
   fi
 
   local part="$RUN_DIR/${db}.dump.part"
-  local rc=0
-  if ! timeout "$DUMP_TIMEOUT" "$DOCKER_BIN" exec -i "$PG_CONTAINER" pg_dump "${dump_args[@]}" >"$part" 2>"$meta_dir/pg_dump.stderr"; then
-    rc=1
-  fi
+  local part_meta="$RUN_DIR/${db}.dump.part.meta.json"
+  local dump_stdout="$RUN_DIR/${db}.dump.helper.stdout"
+  local helper_stderr="$meta_dir/bounded_io.stderr"
+  local dump_stderr="$meta_dir/pg_dump.stderr"
+
+  # Never overwrite or unlink evidence from an earlier capture.
+  local existing
+  for existing in "$part" "$part_meta" "$dump_stdout" "$helper_stderr" "$RUN_DIR/${db}.dump" "$RUN_DIR/${db}.dump.meta.json" "$RUN_DIR/${db}.dump.sha256"; do
+    if [[ -e "$existing" || -L "$existing" ]]; then
+      [[ "$COUNT_MODE" != snapshot ]] || session_close || session_die
+      DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="capture_path_exists"
+      DB_ERRMSG["$db"]="capture artifact already exists; preserving evidence"
+      OVERALL_FAILED=1; return 1
+    fi
+  done
+
+  local dump_pipe_rc=0
+  local writer_pipe_rc=0
+  local pipe_failed=0
+
+  # Run pipeline: pg_dump streamed into bounded IO helper
+  # Note: Capture explicit PIPESTATUS inside compound command before any other command resets PIPESTATUS
+  set +e
+  timeout "$DUMP_TIMEOUT" "$DOCKER_BIN" exec -i "$PG_CONTAINER" pg_dump "${dump_args[@]}" 2>"$dump_stderr" | \
+    python3 "$BOUNDED_IO_BIN" write --output "$part" >"$dump_stdout" 2>"$helper_stderr"
+  local -a pipe_statuses=("${PIPESTATUS[@]}")
+  set -e
+  dump_pipe_rc=${pipe_statuses[0]:-1}
+  writer_pipe_rc=${pipe_statuses[1]:-1}
+
+  # Clean up snapshot session on all branches now that dump producer has finished reading snapshot
   if [[ "$COUNT_MODE" == snapshot ]]; then
     session_close || session_die
   fi
-  if [[ $rc -ne 0 ]]; then
-    rm -f "$part"
+
+  if [[ $dump_pipe_rc -ne 0 ]]; then
+    pipe_failed=1
     DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="pg_dump_failed"
-    DB_ERRMSG["$db"]="pg_dump exited nonzero (see meta/${db}/pg_dump.stderr)"
+    DB_ERRMSG["$db"]="pg_dump exited nonzero ($dump_pipe_rc) (see meta/${db}/pg_dump.stderr)"
+  elif [[ $writer_pipe_rc -ne 0 ]]; then
+    pipe_failed=1
+    DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="bounded_writer_failed"
+    DB_ERRMSG["$db"]="bounded IO helper exited nonzero ($writer_pipe_rc) (see meta/${db}/bounded_io.stderr)"
+  fi
+
+  if [[ $pipe_failed -ne 0 ]]; then
     OVERALL_FAILED=1; return 1
   fi
-  local magic
-  magic="$(head -c5 "$part" 2>/dev/null || true)"
-  [[ "$magic" == PGDMP ]] || {
-    rm -f "$part"
-    DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="dump_magic_invalid"
-    DB_ERRMSG["$db"]="dump does not start with PGDMP magic"
+
+  # Validate helper JSON: status ok, path expected, size int > 0, sha 64 hex
+  local helper_val_err=""
+  helper_val_err="$(python3 - "$dump_stdout" "$part" "$part_meta" <<'PY'
+import json, sys, re, os
+stdout_path, expected_part, meta_out = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(stdout_path, "r", encoding="utf-8") as f:
+        raw = f.read().strip()
+    data = json.loads(raw)
+except Exception as exc:
+    print(f"invalid_helper_json: {exc}")
+    sys.exit(1)
+
+if not isinstance(data, dict):
+    print("helper_json_not_object")
+    sys.exit(1)
+if data.get("status") != "ok":
+    print(f"helper_status_not_ok: {data.get('status')}")
+    sys.exit(1)
+
+out_path = data.get("path")
+if not out_path or os.path.abspath(str(out_path)) != os.path.abspath(expected_part):
+    print(f"helper_path_mismatch: {out_path} != {expected_part}")
+    sys.exit(1)
+
+bytes_written = data.get("bytes_written")
+if type(bytes_written) is not int or isinstance(bytes_written, bool) or bytes_written <= 0:
+    print(f"helper_bytes_invalid: {bytes_written}")
+    sys.exit(1)
+
+try:
+    actual_part_size = os.path.getsize(expected_part)
+except Exception as exc:
+    print(f"helper_part_stat_failed: {exc}")
+    sys.exit(1)
+
+if bytes_written != actual_part_size:
+    print(f"helper_bytes_mismatch: {bytes_written} != {actual_part_size}")
+    sys.exit(1)
+
+sha = data.get("sha256")
+if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+    print(f"helper_sha_invalid: {sha}")
+    sys.exit(1)
+
+# Write metadata json file failclosed
+try:
+    with open(meta_out, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+except Exception as exc:
+    print(f"meta_write_failed: {exc}")
+    sys.exit(1)
+PY
+)" || {
+    DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="bounded_metadata_invalid"
+    DB_ERRMSG["$db"]="bounded IO helper metadata invalid or failed to write: ${helper_val_err:-unknown}"
     OVERALL_FAILED=1; return 1
   }
+
+  # Inspect PGDMP header via bounded helper import _read_chunk_bounded / os.pread without head/sha256sum
+  local header_val_err=""
+  header_val_err="$(python3 - "$BOUNDED_IO_BIN" "$part" <<'PY'
+import importlib.util, os, sys
+helper_path, part_file = sys.argv[1], sys.argv[2]
+try:
+    spec = importlib.util.spec_from_file_location("cognee_bounded_io", helper_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    fd = os.open(part_file, os.O_RDONLY)
+    try:
+        if hasattr(mod, "_read_chunk_bounded") and hasattr(mod, "DEFAULT_MAX_RETRIES"):
+            buf = mod._read_chunk_bounded(
+                fd, 5, 0,
+                mod.DEFAULT_MAX_RETRIES,
+                mod.DEFAULT_INITIAL_BACKOFF,
+                mod.DEFAULT_BACKOFF_FACTOR,
+                mod.DEFAULT_MAX_BACKOFF,
+                mod.DEFAULT_RETRY_DEADLINE
+            )
+        else:
+            buf = os.pread(fd, 5, 0)
+    finally:
+        os.close(fd)
+    if buf != b"PGDMP":
+        print(f"header_mismatch: {buf!r}")
+        sys.exit(1)
+except Exception as exc:
+    print(f"header_check_error: {exc}")
+    sys.exit(1)
+PY
+)" || {
+    DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="dump_magic_invalid"
+    DB_ERRMSG["$db"]="dump does not start with PGDMP magic: ${header_val_err:-unknown}"
+    OVERALL_FAILED=1; return 1
+  }
+
+  # Parse validated values from helper stdout JSON (tab-separated via guarded command substitution)
+  local parsed_meta=""
+  parsed_meta="$(python3 - "$dump_stdout" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    d = json.load(f)
+print(f"{d['bytes_written']}\t{d['sha256']}")
+PY
+)" || {
+    DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="metadata_parse_failed"
+    DB_ERRMSG["$db"]="failed to parse validated values from helper stdout"
+    OVERALL_FAILED=1; return 1
+  }
+
+  local captured_bytes=""
+  local captured_sha=""
+  IFS=$'\t' read -r captured_bytes captured_sha <<< "$parsed_meta" || {
+    DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="metadata_read_failed"
+    DB_ERRMSG["$db"]="failed to read parsed metadata fields"
+    OVERALL_FAILED=1; return 1
+  }
+
+  if [[ -z "$captured_bytes" || -z "$captured_sha" ]]; then
+    DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="metadata_empty_fields"
+    DB_ERRMSG["$db"]="parsed metadata fields empty: bytes='$captured_bytes' sha='$captured_sha'"
+    OVERALL_FAILED=1; return 1
+  fi
+
   local final="$RUN_DIR/${db}.dump"
-  mv -f "$part" "$final"
-  DB_DUMP_BYTES["$db"]="$(stat -c %s "$final")"
-  DB_DUMP_SHA["$db"]="$("$SHA256SUM_BIN" "$final" | awk '{print $1}')"
+  local final_sha_file="$RUN_DIR/${db}.dump.sha256"
+  local final_meta="$RUN_DIR/${db}.dump.meta.json"
+
+  if ! mv -f "$part" "$final"; then
+    DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="artifact_promotion_failed"
+    DB_ERRMSG["$db"]="failed to promote part file to $final"
+    OVERALL_FAILED=1; return 1
+  fi
+
+  if ! mv -f "$part_meta" "$final_meta"; then
+    DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="meta_promotion_failed"
+    DB_ERRMSG["$db"]="failed to promote part meta file to $final_meta"
+    OVERALL_FAILED=1; return 1
+  fi
+
+  if ! printf '%s  %s.dump\n' "$captured_sha" "$db" >"$final_sha_file"; then
+    DB_STATUS["$db"]="error"; DB_ERRCODE["$db"]="checksum_write_failed"
+    DB_ERRMSG["$db"]="failed to write checksum file $final_sha_file"
+    OVERALL_FAILED=1; return 1
+  fi
+
+  rm -f "$dump_stdout"
+
+  DB_DUMP_BYTES["$db"]="$captured_bytes"
+  DB_DUMP_SHA["$db"]="$captured_sha"
   DB_STATUS["$db"]="ok"
   log "captured ${db}: bytes=${DB_DUMP_BYTES[$db]} snapshot=${snap:-quiesced}"
   return 0
@@ -833,4 +1010,6 @@ main() {
   exit "$final_rc"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  main "$@"
+fi

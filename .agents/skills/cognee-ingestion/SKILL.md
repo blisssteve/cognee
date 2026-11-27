@@ -103,12 +103,23 @@ advanced_pdf, docling. Names: `text_loader`, `code_loader`, `csv_loader`,
 
 ```python
 # Treat a code file as a plain document (chunking + LLM extraction):
-await cognee.remember("./script.py", preferred_loaders={"text_loader": {}})
+await cognee.remember("./script.py", preferred_loaders=[{"text_loader": {}}])
 ```
 
 Office formats (DOCX, PPTX, …) need the `docs` (unstructured) or `docling`
-extra. A preferred loader that is not installed is skipped with only an info
-log, so check the extra is installed when a file comes out wrong.
+extra. A preferred loader must be registered and pass its format gate; otherwise
+selection can fall back to another loader, so verify the selected loader and its
+actual derived content. In the audited checkout, default `.docling.json` routing
+selects the text loader; `preferred_loaders=["docling_loader"]` selected Docling
+for valid JSON in an isolated `add()` test and retained table values as text.
+This does not preserve typed table objects, image pixels, or structured page
+provenance through graph and retrieval. Preserve those source artifacts separately
+and validate the exact installed version and downstream path. Test chunk boundaries
+on representative real-derived text: a table row can be separated from its headers
+and a flowchart can be split even when all text reconstructs exactly. For an offline
+lexical smoke test, seed real chunks directly into an isolated graph and invoke the
+installed BM25 retriever; distinguish this from full cognify and semantic retrieval,
+and inspect scores because top-k can contain zero-score hits.
 
 ### Check the cost first
 
@@ -143,7 +154,7 @@ or a remote instance.
   |---|---|
   | `ontology_file_path` | `config={"ontology_config": ...}` or `ONTOLOGY_FILE_PATH` (above) |
   | `chunk_attachment` | None yet. Only `cognee.cognify()` accepts it. |
-  | `extraction_rules` | Pass it through the loader: `preferred_loaders={"beautiful_soup_loader": {"extraction_rules": {...}}}` (works in `remember()` and `add()`). Needs the `scraping` extra: without it the loader is not registered and the rules are silently ignored |
+  | `extraction_rules` | Pass it through the loader: `preferred_loaders=[{"beautiful_soup_loader": {"extraction_rules": {...}}}]` (works in `remember()` and `add()`). Needs the `scraping` extra: without it the loader is not registered and the rules are silently ignored |
   | `tavily_config`, `soup_crawler_config` | Not honoured by `add()` or `remember()`; only the `cognee/tasks/web_scraper` tasks use them |
   | `column_value_columns` (dlt) | None yet. Only `cognee.add()` accepts it. |
 

@@ -31,6 +31,7 @@ umask 077
 
 TOOL_NAME="cognee_vector_supplemental_restore_verify.sh"
 TOOL_VERSION="1.0.0"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="dry-run"
 RUN_DIR=""
 PG_PORT="${RESTORE_SUPPLEMENTAL_PG_PORT:-55433}"
@@ -40,6 +41,7 @@ RESTORE_TIMEOUT="${PG_RESTORE_TIMEOUT:-7200}"
 VERIFY_TIMEOUT="${VERIFY_TIMEOUT_S:-600}"
 START_TIMEOUT="${START_TIMEOUT_S:-120}"
 DOCKER_BIN="${DOCKER_BIN:-docker}"
+BOUNDED_IO_BIN="${BOUNDED_IO_BIN:-$SCRIPT_DIR/cognee_bounded_io.py}"
 OWN_LABEL="cognee.supp.restore-run-id"
 
 RUN_TAG=""
@@ -131,11 +133,18 @@ trap cleanup_owned EXIT
 # never into the capture run directory during dry-run.
 # ---------------------------------------------------------------------------
 FACTS="$(mktemp "${TMPDIR:-/tmp}/supp-restore-facts.XXXXXX.json")"
-EXPECTED_DBS="$EXPECTED_DBS" python3 - "$RUN_DIR" "$FACTS" <<'PY' || die "manifest preflight failed (fail closed)"
-import hashlib, json, os, sys
+EXPECTED_DBS="$EXPECTED_DBS" python3 - "$RUN_DIR" "$FACTS" "$SCRIPT_DIR" <<'PY' || die "manifest preflight failed (fail closed)"
+import hashlib, json, os, re, sys
 from pathlib import Path
 
-run_dir, facts_path = Path(sys.argv[1]), Path(sys.argv[2])
+run_dir, facts_path, script_dir = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+if script_dir not in sys.path:
+    sys.path.insert(0, script_dir)
+try:
+    from cognee_bounded_io import hash_file
+except ImportError:
+    hash_file = None
+
 problems = []
 try:
     man = json.loads((run_dir / "manifest.json").read_text())
@@ -163,23 +172,48 @@ for e in dbs:
                excluded_table_data=e.get("excluded_table_data", []),
                vector_columns=e.get("vector_columns", []),
                indexes=e.get("indexes", []), extensions=e.get("extensions", []),
-               dump_sha256=e.get("dump_sha256"), snapshot_id=e.get("snapshot_id"))
+               dump_sha256=e.get("dump_sha256"), dump_bytes=e.get("dump_bytes"),
+               snapshot_id=e.get("snapshot_id"))
     dump = run_dir / f"{name}.dump"
     if row["status"] != "ok":
         problems.append(f"{name}: capture status {row['status']!r} blocks verification")
+        row["dump_sha256_actual"] = None
+        facts["databases"].append(row); continue
+    expected_bytes = row.get("dump_bytes")
+    if expected_bytes is None or isinstance(expected_bytes, bool) or not isinstance(expected_bytes, int) or expected_bytes <= 0:
+        problems.append(f"{name}: missing or invalid expected dump_bytes {expected_bytes!r}")
+        row["dump_sha256_actual"] = None
+        facts["databases"].append(row); continue
+    expected_sha = row.get("dump_sha256")
+    if not expected_sha or not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        problems.append(f"{name}: missing or invalid expected sha256 {expected_sha!r}")
         row["dump_sha256_actual"] = None
         facts["databases"].append(row); continue
     if not dump.is_file():
         problems.append(f"{name}: dump file missing")
         row["dump_sha256_actual"] = None
     else:
-        h = hashlib.sha256()
-        with dump.open("rb") as fh:
-            for chunk in iter(lambda: fh.read(8 << 20), b""):
-                h.update(chunk)
-        row["dump_sha256_actual"] = h.hexdigest()
-        if row["dump_sha256_actual"] != row["dump_sha256"]:
-            problems.append(f"{name}: dump sha256 mismatch")
+        try:
+            if hash_file is None:
+                raise RuntimeError("cognee_bounded_io.hash_file helper unavailable")
+            hres = hash_file(str(dump))
+            actual_sha = hres.get("sha256") if isinstance(hres, dict) else None
+            actual_bytes = hres.get("bytes_hashed") if isinstance(hres, dict) else None
+            stat_bytes = dump.stat().st_size
+            if stat_bytes != expected_bytes:
+                problems.append(f"{name}: dump size mismatch ({stat_bytes} stat vs {expected_bytes} expected)")
+            if actual_bytes is not None and actual_bytes != stat_bytes:
+                problems.append(f"{name}: dump size mismatch ({actual_bytes} hashed vs {stat_bytes} stat)")
+            if actual_bytes is not None and actual_bytes != expected_bytes:
+                problems.append(f"{name}: dump size mismatch ({actual_bytes} hashed vs {expected_bytes} expected)")
+            row["dump_sha256_actual"] = actual_sha
+            if not actual_sha or not re.fullmatch(r"[0-9a-f]{64}", actual_sha):
+                problems.append(f"{name}: actual sha256 invalid or empty")
+            elif actual_sha != expected_sha:
+                problems.append(f"{name}: dump sha256 mismatch")
+        except Exception as exc:
+            problems.append(f"{name}: hash error: {exc}")
+            row["dump_sha256_actual"] = None
     facts["databases"].append(row)
 facts["problems"] = problems
 facts_path.write_text(json.dumps(facts, indent=2) + "\n")
@@ -275,10 +309,10 @@ VOLUME_ID="$("$DOCKER_BIN" volume create --label "${OWN_LABEL}=${RUN_TAG}" "$DIS
 CONTAINER_ID="$("$DOCKER_BIN" run -d \
   --name "$DISP_CONTAINER" \
   --label "${OWN_LABEL}=${RUN_TAG}" \
+  --network none \
   -e POSTGRES_USER="$PG_USER" \
   -e POSTGRES_HOST_AUTH_METHOD=trust \
   -v "${DISP_VOLUME}:/var/lib/postgresql/data" \
-  -p "127.0.0.1:${PG_PORT}:5432" \
   "$SRC_IMAGE")" || die "container start failed"
 
 RUNNING_IMAGE_ID="$("$DOCKER_BIN" inspect "$CONTAINER_ID" --format '{{.Image}}')" 
@@ -304,14 +338,21 @@ VERIFY_RC=0
 # is the non-fatal form, but inside `then` $? holds the NEGATED status, so the
 # driver's true verdict is re-derived from the results file it wrote.
 if ! VERIFY_TIMEOUT="$VERIFY_TIMEOUT" RESTORE_TIMEOUT="$RESTORE_TIMEOUT" \
-     python3 - "$FACTS" "$RESULTS" "$RUN_DIR" "$DISP_CONTAINER" "$PG_USER" "$DOCKER_BIN" <<'PY'
-import json, subprocess, sys
+     python3 - "$FACTS" "$RESULTS" "$RUN_DIR" "$DISP_CONTAINER" "$PG_USER" "$DOCKER_BIN" "$BOUNDED_IO_BIN" "$SCRIPT_DIR" <<'PY'
+import json, subprocess, sys, time, tempfile, os, re
 from pathlib import Path
 
-facts_p, results_p, run_dir, ct, pguser, docker = sys.argv[1:7]
+facts_p, results_p, run_dir, ct, pguser, docker, bounded_io_bin, script_dir = sys.argv[1:9]
+if script_dir not in sys.path:
+    sys.path.insert(0, script_dir)
+try:
+    from cognee_bounded_io import hash_file
+except ImportError:
+    hash_file = None
+
 facts = json.load(open(facts_p))
-vto = int(__import__("os").environ["VERIFY_TIMEOUT"])
-rto = int(__import__("os").environ["RESTORE_TIMEOUT"])
+vto = int(os.environ["VERIFY_TIMEOUT"])
+rto = int(os.environ["RESTORE_TIMEOUT"])
 run_dir = Path(run_dir)
 results, problems = {}, []
 
@@ -331,15 +372,101 @@ for e in facts["databases"]:
     row = {"restored": False, "counts_match": False, "vector_match": False,
            "index_match": False, "ext_match": False, "problems": []}
     try:
+        # Pre-check dump file and SHA before contacting Docker
+        dump = run_dir / f"{db}.dump"
+        if not dump.is_file():
+            raise RuntimeError(f"dump file missing: {dump}")
+        expected_bytes = e.get("dump_bytes")
+        if expected_bytes is None or isinstance(expected_bytes, bool) or not isinstance(expected_bytes, int) or expected_bytes <= 0:
+            raise RuntimeError(f"missing or invalid expected dump_bytes: {expected_bytes!r}")
+        expected_sha = e.get("dump_sha256")
+        if not expected_sha or not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+            raise RuntimeError(f"missing or invalid expected dump sha256: {expected_sha!r}")
+        if hash_file is None:
+            raise RuntimeError("cognee_bounded_io.hash_file helper unavailable")
+        hres = hash_file(str(dump))
+        actual_sha = hres.get("sha256") if isinstance(hres, dict) else None
+        actual_bytes = hres.get("bytes_hashed") if isinstance(hres, dict) else None
+        stat_bytes = dump.stat().st_size
+        if stat_bytes != expected_bytes:
+            raise RuntimeError(f"dump size mismatch ({stat_bytes} stat vs {expected_bytes} expected)")
+        if actual_bytes is not None and actual_bytes != stat_bytes:
+            raise RuntimeError(f"dump size mismatch ({actual_bytes} hashed vs {stat_bytes} stat)")
+        if actual_bytes is not None and actual_bytes != expected_bytes:
+            raise RuntimeError(f"dump size mismatch ({actual_bytes} hashed vs {expected_bytes} expected)")
+        if not actual_sha or actual_sha != expected_sha:
+            raise RuntimeError(f"dump sha256 mismatch (expected {expected_sha}, got {actual_sha})")
+
         # 1. create database (fresh disposable instance only)
         psql("postgres", f'CREATE DATABASE "{db}"')
-        # 2. stream the dump into pg_restore over stdin (never mounted)
-        dump = run_dir / f"{db}.dump"
-        r = subprocess.run([docker, "exec", "-i", ct, "pg_restore", "-U", pguser,
-                            "-d", db, "--no-owner", "--no-acl", "--exit-on-error"],
-                           stdin=dump.open("rb"), capture_output=True, timeout=rto)
-        if r.returncode != 0:
-            raise RuntimeError(f"pg_restore rc={r.returncode}: {r.stderr.decode(errors='replace')[:300]}")
+
+        # 2. stream the dump into pg_restore over stdin via bounded helper pipe (never mounted)
+        restore_cmd = [docker, "exec", "-i", ct, "pg_restore", "-U", pguser,
+                       "-d", db, "--no-owner", "--no-acl", "--exit-on-error"]
+        read_cmd = [sys.executable, bounded_io_bin, "read", "--path", str(dump)]
+
+        deadline = time.monotonic() + rto
+        timed_out = False
+        p_read = None
+        p_docker = None
+
+        with tempfile.TemporaryFile() as read_err_f, tempfile.TemporaryFile() as restore_err_f:
+            p_read = subprocess.Popen(read_cmd, stdout=subprocess.PIPE, stderr=read_err_f)
+            p_docker = subprocess.Popen(restore_cmd, stdin=p_read.stdout, stdout=subprocess.DEVNULL, stderr=restore_err_f)
+            p_read.stdout.close()  # Allow p_read to receive SIGPIPE if p_docker exits early
+
+            try:
+                while True:
+                    rc_read = p_read.poll()
+                    rc_docker = p_docker.poll()
+                    if rc_read is not None and rc_docker is not None:
+                        break
+                    if time.monotonic() > deadline:
+                        timed_out = True
+                        break
+                    time.sleep(0.05)
+            finally:
+                for proc in (p_read, p_docker):
+                    if proc is not None and proc.poll() is None:
+                        try:
+                            proc.terminate()
+                        except OSError:
+                            pass
+                term_deadline = time.monotonic() + 2.0
+                for proc in (p_read, p_docker):
+                    if proc is not None and proc.poll() is None:
+                        time_left = max(0.0, term_deadline - time.monotonic())
+                        try:
+                            proc.wait(timeout=time_left)
+                        except (subprocess.TimeoutExpired, OSError):
+                            pass
+                for proc in (p_read, p_docker):
+                    if proc is not None and proc.poll() is None:
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+                        try:
+                            proc.wait(timeout=2.0)
+                        except (subprocess.TimeoutExpired, OSError):
+                            pass
+
+            if timed_out:
+                raise RuntimeError(f"pg_restore timed out after {rto}s")
+
+            read_rc = p_read.poll()
+            docker_rc = p_docker.poll()
+
+            read_err_f.seek(0)
+            read_err = read_err_f.read(2048).decode(errors="replace").strip()
+            restore_err_f.seek(0)
+            restore_err = restore_err_f.read(2048).decode(errors="replace").strip()
+
+            if read_rc != 0:
+                raise RuntimeError(f"bounded read helper failed rc={read_rc}: {read_err[:300]}")
+            if docker_rc != 0:
+                raise RuntimeError(f"pg_restore rc={docker_rc}: {restore_err[:300]}")
+
         row["restored"] = True
         # 3. verify: exact per-table counts
         mism = []

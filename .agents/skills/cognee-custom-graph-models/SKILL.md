@@ -9,6 +9,39 @@ By default cognee extracts a generic `KnowledgeGraph` of entities and
 relationships. Pass your own model with `graph_model=` and the LLM fills
 your node and edge types instead.
 
+## Govern bounded relationships before rebuilding
+
+Inspect the deployed strict-mode implementation rather than assuming ontology loading closes the relationship vocabulary. Where strict mode only grounds entity names/types, add a separate pre-write predicate and endpoint validator; prompts and RDF registration are not enforcement. Trace normal ingestion, session improvement and direct adapter writes so no default extraction path bypasses the contract. Keep explanatory prose, evidence, uncertainty, negation and temporal qualifiers in properties or explicit claim nodes rather than creating physical relationship types from free text. Reject or quarantine unknown predicates; do not silently map them into an unreviewed catch-all.
+
+Reuse the existing versioned relationship catalogue and distinguish draft proposals from user-approved constraints. Review domain/range constraints with positive and adversarial fixtures, including a record that omits its expected RDF type: targeted SHACL shapes alone can leave untyped input unvalidated. Keep authoring/governance tooling independent of storage-engine choice, and evaluate candidate engines against the same reviewed sources, ontology, retrieval questions and server-enforced ACL tests before recommending migration.
+
+## Establish whether an ontology is implemented
+
+1. Inspect the active process/profile configuration, resolve the selected ontology path, and read that file before proposing ontology changes. Distinguish selected files from other files merely present in a fixtures directory; a filename or directory location does not establish draft or production status.
+2. Inspect fresh provider state and the deployed plugin's ontology-loading code. Report separately: **file exists**, **configured**, **loaded/registered**, **passed to this ingestion path**, and **verified in extracted output**. A successful loading flag proves registration, not extraction quality or whole-graph enforcement.
+3. Trace both session and non-session writes through request serialization and later improve/extraction. Check whether ontology keys survive each boundary; a client-side config object is not evidence that the server receives or applies it. In particular, inspect conditions involving `session_id` rather than claiming every remember call is ontology-grounded.
+4. Verify one representative ingestion in an approved isolated fixture and inspect persisted concept identifiers and relationships before describing the ontology as end-to-end proven. Do not ingest into production merely to answer a status question; state the evidence boundary when only read-only configuration/source checks have been performed.
+5. Answer the user's status question first, naming the selected ontology's domain and scope. Do not imply that one narrow profile governs all domains or retroactively restructures existing graph data.
+
+## Enforce a bounded graph contract before rebuilding
+
+1. Review the existing relation catalogue and domain profiles before inventing a competing schema. Keep the approved ontology versioned independently of the graph engine so alternative frameworks can be evaluated against the same contract.
+2. Verify what `strict` actually checks in the deployed source. Entity grounding does not imply predicate allowlisting or domain/range validation; inspect relationship handling explicitly before calling an ontology enforced.
+3. Pair constrained extraction schemas and prompts with a deterministic pre-write gate. Validate predicate membership, endpoint types and required evidence; reject or quarantine violations rather than silently accepting free-form names or mapping everything to a catch-all. Store prose, uncertainty, negation and temporal qualifiers as properties or explicit claim nodes, not new physical relationship types.
+4. Exercise every writer, including ordinary ingestion, session cognify/improve, replay and direct adapter writes. Prove that the selected model/ontology survives each boundary; guarding one extraction route does not constrain the whole graph.
+5. Partition by access boundary and coherent domain using explicit dataset UUIDs and tested ACLs; node sets and labels are not security walls. Keep raw traces in the session/archive tier and promote curated facts or lessons to durable graphs. Build replacements out of place from verified source manifests, retaining originals and quarantining source-less recovered records; do not treat stale ledger edges as equivalent to live graph content.
+6. Evaluate framework alternatives on the same source sample, ontology, questions and isolation tests. Separate ontology/extraction quality from server-enforced tenancy, lifecycle operations and agent integration; library capabilities alone do not establish a drop-in memory-service replacement. Treat proposed relation counts and quality targets as proposals until ratified and measured.
+
+## Assess ontology tooling before proposing integration
+
+1. Separate **ontology authoring/validation** from **validation of extracted graph instances**. Cognee already supports ontologies; a property-graph backend such as FalkorDB does not prevent it from consuming an RDF/OWL ontology through its ontology-aware processing path.
+2. For an ontology workbench, start with an existing ontology file: edit/check it externally, review the diff, then supply the approved file through Cognee's existing ontology configuration. Do not require an RDF export of the production graph for this file-level workflow.
+3. Require an explicit RDF mapping/export only when the external tool must inspect Cognee's extracted records, rather than the ontology itself. State which workflow an integration caveat applies to; absence of a dedicated connector is not evidence that ontology-file reuse needs a custom bridge.
+4. Evaluate external validators against a small fixture of valid and deliberately invalid records and an independent baseline. Distinguish supported logical derivations from ontology consistency, source truth, extraction fidelity, and terminology-match correctness; a certificate for one does not establish the others.
+5. If containerizing a workbench, begin with isolated copies of ontology files and separate working storage, without production database volumes or credentials. Verify the pinned image/build and startup transport before giving launch commands; an MCP stdio default does not imply an HTTP endpoint. Treat Docker deployment as a proposal until actually exercised, and keep Cognee consuming reviewed ontology artifacts rather than requiring the workbench to remain online.
+
+Before combining a custom model with an ontology, trace the deployed extraction branch: custom models can return before generic ontology expansion. Do not claim that supplying both options canonicalizes typed nodes automatically. Choose and test an explicit concept-resolution step or the generic ontology-aware extraction path, using a fixture that proves the intended ontology identifiers and relationships were actually written. Prefer focused domain profiles, stable source-backed identities and controlled predicates; a stronger extraction model does not substitute for those contracts.
+
 ```python
 from typing import Annotated, Literal
 import cognee
