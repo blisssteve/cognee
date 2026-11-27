@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from cognee.context_global_variables import current_dataset_id
 from cognee.infrastructure.databases.relational import get_relational_engine
 from cognee.modules.data.models import Data
-from cognee.modules.graph.models import Edge
+from cognee.modules.graph.models.Node import Node
 from cognee.modules.retrieval.utils.results import payload, result_id
 from cognee.shared.logging_utils import get_logger
 from cognee.shared.utils import as_uuid
@@ -26,6 +26,7 @@ logger = get_logger("document_sources")
 TITLE_KEY = "document_title"
 URL_KEY = "document_url"
 PARENT_KEY = "document_parent"
+_LEGACY_LINEAGE_BATCH_SIZE = 500
 
 
 def _unwrap_chunk(chunk: object) -> object:
@@ -34,13 +35,14 @@ def _unwrap_chunk(chunk: object) -> object:
 
 
 async def resolve_legacy_chunk_documents(chunks: list) -> None:
-    """Populate missing ``document_id`` on legacy chunks from unambiguous ``is_part_of`` edges.
+    """Populate missing ``document_id`` on legacy chunks from dataset-scoped ``DocumentChunk`` nodes.
 
-    Scoped strictly to ``current_dataset_id``: only chunks with exactly one ``is_part_of``
-    destination in the active dataset whose ``Data`` row belongs to that same dataset
-    receive ``document_id`` (and ``document_name`` when unset). Chunks that already carry
-    ``document_id``, orphans, ambiguous multi-parent chunks, cross-dataset targets, and
-    database read errors leave payloads untouched.
+    Scoped strictly to ``current_dataset_id`` and queried in bounded slices against
+    ``index_node_dataset_slug``: only chunks with a single ``DocumentChunk`` ``Node.data_id``
+    in the active dataset whose ``Data`` row belongs to that same dataset receive
+    ``document_id`` (and ``document_name`` when unset). Chunks that already carry
+    ``document_id``, orphans, non-``DocumentChunk`` nodes, ambiguous multi-parent chunks,
+    cross-dataset targets, and database read errors leave payloads untouched.
     """
     if not chunks:
         return
@@ -63,47 +65,57 @@ async def resolve_legacy_chunk_documents(chunks: list) -> None:
     if not missing_by_chunk_id:
         return
 
-    statement = (
-        select(
-            Edge.source_node_id,
-            func.count(func.distinct(Edge.destination_node_id)),
-            func.count(func.distinct(Data.id)),
-            func.min(func.cast(Data.id, String)),
-            func.min(Data.name),
-        )
-        .select_from(Edge)
-        .outerjoin(
-            Data,
-            and_(
-                Data.id == Edge.destination_node_id,
-                Data.dataset_id == Edge.dataset_id,
-            ),
-        )
-        .where(
-            Edge.dataset_id == dataset_id,
-            Edge.relationship_name == "is_part_of",
-            Edge.source_node_id.in_(missing_by_chunk_id),
-        )
-        .group_by(Edge.source_node_id)
-    )
-
+    chunk_ids = list(missing_by_chunk_id)
     try:
         async with get_relational_engine().get_async_session() as session:
-            rows = (await session.execute(statement)).all()
+            for start in range(0, len(chunk_ids), _LEGACY_LINEAGE_BATCH_SIZE):
+                batch_ids = chunk_ids[start : start + _LEGACY_LINEAGE_BATCH_SIZE]
+                statement = (
+                    select(
+                        Node.slug,
+                        func.count(func.distinct(Node.data_id)),
+                        func.count(func.distinct(Data.id)),
+                        func.min(func.cast(Data.id, String)),
+                        func.min(Data.name),
+                    )
+                    .select_from(Node)
+                    .outerjoin(
+                        Data,
+                        and_(
+                            Data.id == Node.data_id,
+                            Data.dataset_id == Node.dataset_id,
+                        ),
+                    )
+                    .where(
+                        Node.dataset_id == dataset_id,
+                        Node.slug.in_(batch_ids),
+                        Node.type == "DocumentChunk",
+                    )
+                    .group_by(Node.slug)
+                )
+                rows = (await session.execute(statement)).all()
+                for slug, parent_count, data_count, raw_data_id, data_name in rows:
+                    chunk_uuid = as_uuid(slug)
+                    data_uuid = as_uuid(raw_data_id)
+                    if (
+                        parent_count != 1
+                        or data_count != 1
+                        or chunk_uuid is None
+                        or data_uuid is None
+                    ):
+                        continue
+                    data_id_str = str(data_uuid)
+                    for chunk_payload in missing_by_chunk_id.get(chunk_uuid, ()):
+                        chunk_payload["document_id"] = data_id_str
+                        if (
+                            not chunk_payload.get("document_name")
+                            and isinstance(data_name, str)
+                            and data_name
+                        ):
+                            chunk_payload["document_name"] = data_name
     except SQLAlchemyError as error:
         logger.warning("Unable to resolve legacy chunk document ids: %s", error)
         return
-
-    for source_node_id, dest_count, data_count, raw_data_id, data_name in rows:
-        source_uuid = as_uuid(source_node_id)
-        data_uuid = as_uuid(raw_data_id)
-        if dest_count != 1 or data_count != 1 or source_uuid is None or data_uuid is None:
-            continue
-        data_id_str = str(data_uuid)
-        for chunk_payload in missing_by_chunk_id.get(source_uuid, ()):
-            chunk_payload["document_id"] = data_id_str
-            if not chunk_payload.get("document_name") and isinstance(data_name, str) and data_name:
-                chunk_payload["document_name"] = data_name
 
 
 async def name_chunk_documents(chunks: list) -> None:

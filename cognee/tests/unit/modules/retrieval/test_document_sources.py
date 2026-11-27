@@ -1,5 +1,6 @@
 """A cited connector chunk carries its document's title and link, read from its data record."""
 
+import sqlite3
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import uuid4
@@ -12,9 +13,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from cognee.context_global_variables import current_dataset_id
 from cognee.modules.data.models import Data, Dataset
-from cognee.modules.graph.models import Edge
+from cognee.modules.graph.models.Node import Node
 from cognee.modules.retrieval.utils import document_sources
 from cognee.modules.retrieval.utils.document_sources import (
+    _LEGACY_LINEAGE_BATCH_SIZE,
     name_chunk_documents,
     resolve_legacy_chunk_documents,
 )
@@ -205,26 +207,42 @@ async def test_a_title_or_link_that_is_not_text_is_left_out(relational):
 
 
 # ---------------------------------------------------------------------------
-# Legacy chunk document_id resolution from dataset-scoped is_part_of edges
+# Legacy chunk document_id resolution from dataset-scoped DocumentChunk nodes
 # ---------------------------------------------------------------------------
+
+
+def _set_sqlite_bind_limit(engine, limit: int) -> list[int]:
+    """Enforce ``SQLITE_LIMIT_VARIABLE_NUMBER`` on every connection opened by ``engine``."""
+    applied_limits: list[int] = []
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _configure_limit(dbapi_connection, _connection_record):
+        raw_conn = getattr(dbapi_connection, "_connection", dbapi_connection)
+        raw_conn = getattr(raw_conn, "_conn", raw_conn)
+        raw_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+        applied_limits.append(raw_conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER))
+
+    return applied_limits
 
 
 @pytest_asyncio.fixture
 async def legacy_relational(monkeypatch):
-    """In-memory SQLite with Dataset, Data, and Edge tables plus SQL SELECT query tracking."""
+    """In-memory SQLite with Dataset, Data, and Node tables plus SQL SELECT query tracking."""
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     select_statements: list[str] = []
+    select_calls: list[tuple[str, tuple[object, ...]]] = []
 
     @event.listens_for(engine.sync_engine, "before_cursor_execute")
-    def _record_select(_conn, _cursor, statement, _parameters, _context, _executemany):
+    def _record_select(_conn, _cursor, statement, parameters, _context, _executemany):
         if statement.lstrip().upper().startswith("SELECT"):
             select_statements.append(statement)
+            select_calls.append((statement, tuple(parameters)))
 
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as conn:
         await conn.run_sync(Dataset.__table__.create)
         await conn.run_sync(Data.__table__.create)
-        await conn.run_sync(Edge.__table__.create)
+        await conn.run_sync(Node.__table__.create)
 
     owner = uuid4()
     doc_a1 = Data(
@@ -240,10 +258,11 @@ async def legacy_relational(monkeypatch):
     chunk_1_to_1 = uuid4()
     chunk_attr_id_only = uuid4()
     chunk_orphan = uuid4()
+    chunk_non_chunk_type = uuid4()
     chunk_ambig_two_data = uuid4()
     chunk_ambig_dangling = uuid4()
     chunk_wrong_ds_data = uuid4()
-    chunk_wrong_ds_edge = uuid4()
+    chunk_wrong_ds_node = uuid4()
 
     async with sessions() as db:
         db.add_all(
@@ -253,101 +272,92 @@ async def legacy_relational(monkeypatch):
                 doc_a1,
                 doc_a2,
                 doc_b1,
-                # Unambiguous 1:1 edges in DATASET_A
-                Edge(
+                # Unambiguous 1:1 DocumentChunk nodes in DATASET_A
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_1_to_1,
                     user_id=owner,
                     data_id=doc_a1.id,
                     dataset_id=DATASET_A,
-                    source_node_id=chunk_1_to_1,
-                    destination_node_id=doc_a1.id,
-                    relationship_name="is_part_of",
+                    type="DocumentChunk",
+                    indexed_fields=[],
                 ),
-                Edge(
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_attr_id_only,
                     user_id=owner,
                     data_id=doc_a2.id,
                     dataset_id=DATASET_A,
-                    source_node_id=chunk_attr_id_only,
-                    destination_node_id=doc_a2.id,
-                    relationship_name="is_part_of",
+                    type="DocumentChunk",
+                    indexed_fields=[],
                 ),
-                # Orphan has only a non-is_part_of edge in DATASET_A
-                Edge(
+                # Non-DocumentChunk node type in DATASET_A must be ignored
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_non_chunk_type,
                     user_id=owner,
                     data_id=doc_a1.id,
                     dataset_id=DATASET_A,
-                    source_node_id=chunk_orphan,
-                    destination_node_id=doc_a1.id,
-                    relationship_name="contains",
+                    type="Entity",
+                    indexed_fields=[],
                 ),
                 # Ambiguous: 2 distinct valid Data parents in DATASET_A
-                Edge(
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_ambig_two_data,
                     user_id=owner,
                     data_id=doc_a1.id,
                     dataset_id=DATASET_A,
-                    source_node_id=chunk_ambig_two_data,
-                    destination_node_id=doc_a1.id,
-                    relationship_name="is_part_of",
+                    type="DocumentChunk",
+                    indexed_fields=[],
                 ),
-                Edge(
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_ambig_two_data,
                     user_id=owner,
                     data_id=doc_a2.id,
                     dataset_id=DATASET_A,
-                    source_node_id=chunk_ambig_two_data,
-                    destination_node_id=doc_a2.id,
-                    relationship_name="is_part_of",
+                    type="DocumentChunk",
+                    indexed_fields=[],
                 ),
-                # Ambiguous: 1 valid Data parent + 1 non-Data destination in DATASET_A
-                Edge(
+                # Ambiguous: 1 valid Data parent + 1 dangling data_id in DATASET_A
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_ambig_dangling,
                     user_id=owner,
                     data_id=doc_a1.id,
                     dataset_id=DATASET_A,
-                    source_node_id=chunk_ambig_dangling,
-                    destination_node_id=doc_a1.id,
-                    relationship_name="is_part_of",
+                    type="DocumentChunk",
+                    indexed_fields=[],
                 ),
-                Edge(
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_ambig_dangling,
                     user_id=owner,
-                    data_id=doc_a1.id,
+                    data_id=uuid4(),
                     dataset_id=DATASET_A,
-                    source_node_id=chunk_ambig_dangling,
-                    destination_node_id=uuid4(),
-                    relationship_name="is_part_of",
+                    type="DocumentChunk",
+                    indexed_fields=[],
                 ),
-                # Wrong-dataset Data parent: Edge in DATASET_A -> Data in DATASET_B
-                Edge(
+                # Wrong-dataset Data parent: Node in DATASET_A -> Data in DATASET_B
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_wrong_ds_data,
                     user_id=owner,
                     data_id=doc_b1.id,
                     dataset_id=DATASET_A,
-                    source_node_id=chunk_wrong_ds_data,
-                    destination_node_id=doc_b1.id,
-                    relationship_name="is_part_of",
+                    type="DocumentChunk",
+                    indexed_fields=[],
                 ),
-                # Edge recorded only in DATASET_B (must be invisible when searching DATASET_A)
-                Edge(
+                # Node recorded only in DATASET_B (must be invisible when searching DATASET_A)
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_wrong_ds_node,
                     user_id=owner,
                     data_id=doc_b1.id,
                     dataset_id=DATASET_B,
-                    source_node_id=chunk_wrong_ds_edge,
-                    destination_node_id=doc_b1.id,
-                    relationship_name="is_part_of",
+                    type="DocumentChunk",
+                    indexed_fields=[],
                 ),
             ]
         )
@@ -364,18 +374,22 @@ async def legacy_relational(monkeypatch):
         lambda: SimpleNamespace(get_async_session=get_async_session),
     )
     select_statements.clear()
+    select_calls.clear()
     yield {
+        "engine": engine,
         "selects": select_statements,
+        "select_calls": select_calls,
         "doc_a1": str(doc_a1.id),
         "doc_a2": str(doc_a2.id),
         "doc_b1": str(doc_b1.id),
         "chunk_1_to_1": str(chunk_1_to_1),
         "chunk_attr_id_only": str(chunk_attr_id_only),
         "chunk_orphan": str(chunk_orphan),
+        "chunk_non_chunk_type": str(chunk_non_chunk_type),
         "chunk_ambig_two_data": str(chunk_ambig_two_data),
         "chunk_ambig_dangling": str(chunk_ambig_dangling),
         "chunk_wrong_ds_data": str(chunk_wrong_ds_data),
-        "chunk_wrong_ds_edge": str(chunk_wrong_ds_edge),
+        "chunk_wrong_ds_node": str(chunk_wrong_ds_node),
     }
     await engine.dispose()
 
@@ -485,17 +499,18 @@ async def test_name_chunk_documents_resolves_legacy_connector_chunk_and_copies_m
 
 
 @pytest.mark.asyncio
-async def test_resolve_legacy_chunk_documents_leaves_orphan_ambiguous_and_wrong_dataset_unset(
+async def test_resolve_legacy_chunk_documents_leaves_orphan_ambiguous_non_chunk_and_wrong_dataset_unset(
     legacy_relational,
 ):
     chunks = {
         key: SimpleNamespace(payload={"id": legacy_relational[key], "text": key})
         for key in (
             "chunk_orphan",
+            "chunk_non_chunk_type",
             "chunk_ambig_two_data",
             "chunk_ambig_dangling",
             "chunk_wrong_ds_data",
-            "chunk_wrong_ds_edge",
+            "chunk_wrong_ds_node",
         )
     }
 
@@ -505,6 +520,205 @@ async def test_resolve_legacy_chunk_documents_leaves_orphan_ambiguous_and_wrong_
     for key, chunk in chunks.items():
         assert "document_id" not in chunk.payload, key
         assert "document_name" not in chunk.payload, key
+
+
+@pytest.mark.asyncio
+async def test_resolve_legacy_chunk_documents_query_plan_uses_dataset_slug_index_and_data_pk(
+    legacy_relational,
+):
+    chunks = [
+        SimpleNamespace(payload={"id": legacy_relational["chunk_1_to_1"], "text": "first"}),
+        SimpleNamespace(payload={"id": legacy_relational["chunk_attr_id_only"], "text": "second"}),
+    ]
+
+    await _resolve(chunks, DATASET_A)
+
+    assert len(legacy_relational["select_calls"]) == 1
+    sql, params = legacy_relational["select_calls"][0]
+    async with legacy_relational["engine"].connect() as conn:
+        plan_rows = (await conn.exec_driver_sql(f"EXPLAIN QUERY PLAN {sql}", params)).all()
+
+    plan_details = [row[-1] for row in plan_rows]
+    assert any(
+        "SEARCH nodes USING INDEX index_node_dataset_slug" in detail for detail in plan_details
+    ), plan_details
+    assert any(
+        "SEARCH data USING INDEX sqlite_autoindex_data_1" in detail
+        or "SEARCH data USING INTEGER PRIMARY KEY" in detail
+        for detail in plan_details
+    ), plan_details
+    assert not any("SCAN nodes" in detail for detail in plan_details), plan_details
+    assert not any("SCAN data" in detail for detail in plan_details), plan_details
+
+
+@pytest.mark.asyncio
+async def test_resolve_legacy_chunk_documents_batches_1200_chunks_under_sqlite_999_bind_limit(
+    monkeypatch,
+):
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+    )
+    applied_limits = _set_sqlite_bind_limit(engine, 999)
+    select_calls: list[tuple[str, tuple[object, ...]]] = []
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def _record_select(_conn, _cursor, statement, parameters, _context, _executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            select_calls.append((statement, tuple(parameters)))
+
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Dataset.__table__.create)
+        await conn.run_sync(Data.__table__.create)
+        await conn.run_sync(Node.__table__.create)
+
+    owner = uuid4()
+    docs = [
+        Data(id=uuid4(), dataset_id=DATASET_A, name="batch_doc_0.md", owner_id=owner),
+        Data(id=uuid4(), dataset_id=DATASET_A, name="batch_doc_1.md", owner_id=owner),
+    ]
+    total_chunks = 1200
+    chunk_ids = [uuid4() for _ in range(total_chunks)]
+    expected_doc_by_chunk = {str(cid): docs[i % len(docs)] for i, cid in enumerate(chunk_ids)}
+
+    async with sessions() as db:
+        db.add(Dataset(id=DATASET_A, name="dataset_a", owner_id=owner))
+        db.add_all(docs)
+        db.add_all(
+            [
+                Node(
+                    id=uuid4(),
+                    slug=cid,
+                    user_id=owner,
+                    data_id=docs[i % len(docs)].id,
+                    dataset_id=DATASET_A,
+                    type="DocumentChunk",
+                    indexed_fields=[],
+                )
+                for i, cid in enumerate(chunk_ids)
+            ]
+        )
+        await db.commit()
+
+    @asynccontextmanager
+    async def get_async_session():
+        async with sessions() as session:
+            yield session
+
+    monkeypatch.setattr(
+        document_sources,
+        "get_relational_engine",
+        lambda: SimpleNamespace(get_async_session=get_async_session),
+    )
+
+    try:
+        assert applied_limits == [999]
+        # Prove the connection actually rejects an unbatched 1,000-bind query
+        async with engine.connect() as conn:
+            placeholders = ", ".join("?" for _ in range(1000))
+            with pytest.raises(OperationalError, match="too many SQL variables"):
+                await conn.exec_driver_sql(
+                    f"SELECT slug FROM nodes WHERE slug IN ({placeholders})",
+                    tuple(str(uuid4()) for _ in range(1000)),
+                )
+
+        select_calls.clear()
+        chunks = [
+            SimpleNamespace(payload={"id": str(cid), "text": f"chunk {i}"})
+            for i, cid in enumerate(chunk_ids)
+        ]
+
+        await _resolve(chunks, DATASET_A)
+
+        assert len(select_calls) == 3
+        param_counts = [len(params) for _sql, params in select_calls]
+        # Each batch binds dataset_id + <= 500 chunk slugs + type='DocumentChunk'
+        assert param_counts == [_LEGACY_LINEAGE_BATCH_SIZE + 2, _LEGACY_LINEAGE_BATCH_SIZE + 2, 202]
+        assert all(count <= 999 for count in param_counts)
+
+        resolved_count = 0
+        for chunk in chunks:
+            expected_doc = expected_doc_by_chunk[chunk.payload["id"]]
+            assert chunk.payload["document_id"] == str(expected_doc.id)
+            assert chunk.payload["document_name"] == expected_doc.name
+            resolved_count += 1
+        assert resolved_count == total_chunks
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_resolve_legacy_chunk_documents_preserves_earlier_batches_when_later_batch_fails(
+    monkeypatch,
+):
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Dataset.__table__.create)
+        await conn.run_sync(Data.__table__.create)
+        await conn.run_sync(Node.__table__.create)
+
+    owner = uuid4()
+    doc = Data(id=uuid4(), dataset_id=DATASET_A, name="partial_doc.md", owner_id=owner)
+    chunk_ids = [uuid4() for _ in range(_LEGACY_LINEAGE_BATCH_SIZE + 100)]
+
+    async with sessions() as db:
+        db.add(Dataset(id=DATASET_A, name="dataset_a", owner_id=owner))
+        db.add(doc)
+        db.add_all(
+            [
+                Node(
+                    id=uuid4(),
+                    slug=cid,
+                    user_id=owner,
+                    data_id=doc.id,
+                    dataset_id=DATASET_A,
+                    type="DocumentChunk",
+                    indexed_fields=[],
+                )
+                for cid in chunk_ids
+            ]
+        )
+        await db.commit()
+
+    execute_calls = 0
+
+    @asynccontextmanager
+    async def failing_second_batch_session():
+        async with sessions() as session:
+            real_execute = session.execute
+
+            async def flaky_execute(statement, *args, **kwargs):
+                nonlocal execute_calls
+                execute_calls += 1
+                if execute_calls == 2:
+                    raise OperationalError("SELECT", {}, Exception("batch 2 failed"))
+                return await real_execute(statement, *args, **kwargs)
+
+            session.execute = flaky_execute
+            yield session
+
+    monkeypatch.setattr(
+        document_sources,
+        "get_relational_engine",
+        lambda: SimpleNamespace(get_async_session=failing_second_batch_session),
+    )
+
+    try:
+        chunks = [SimpleNamespace(payload={"id": str(cid), "text": "legacy"}) for cid in chunk_ids]
+
+        await _resolve(chunks, DATASET_A)
+
+        assert execute_calls == 2
+        for chunk in chunks[:_LEGACY_LINEAGE_BATCH_SIZE]:
+            assert chunk.payload["document_id"] == str(doc.id)
+            assert chunk.payload["document_name"] == "partial_doc.md"
+        for chunk in chunks[_LEGACY_LINEAGE_BATCH_SIZE:]:
+            assert "document_id" not in chunk.payload
+            assert "document_name" not in chunk.payload
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

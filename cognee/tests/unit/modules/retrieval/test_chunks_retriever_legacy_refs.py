@@ -1,5 +1,6 @@
 """End-to-end unit tests for legacy chunk document_id resolution in chunk retrievers."""
 
+import sqlite3
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -13,7 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from cognee.context_global_variables import current_dataset_id
 from cognee.modules.data.models import Data, Dataset
-from cognee.modules.graph.models import Edge
+from cognee.modules.graph.models.Node import Node
 from cognee.modules.recall.methods.normalize_search_payload import normalize_search_payload
 from cognee.modules.recall.types.RecallResponse import ResponseGraphEntry
 from cognee.modules.retrieval.bm25_retriever import BM25ChunksRetriever
@@ -28,7 +29,7 @@ DATASET_OTHER = uuid4()
 
 @pytest_asyncio.fixture
 async def sqlite_chunk_lineage(monkeypatch):
-    """Real SQLite tables (Dataset, Data, Edge) covering 1:1, orphan, ambiguous, and cross-dataset."""
+    """Real SQLite tables (Dataset, Data, Node) covering 1:1, orphan, non-chunk, ambiguous, and cross-dataset."""
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     select_statements: list[str] = []
 
@@ -41,7 +42,7 @@ async def sqlite_chunk_lineage(monkeypatch):
     async with engine.begin() as conn:
         await conn.run_sync(Dataset.__table__.create)
         await conn.run_sync(Data.__table__.create)
-        await conn.run_sync(Edge.__table__.create)
+        await conn.run_sync(Node.__table__.create)
 
     owner = uuid4()
     data_valid = Data(id=uuid4(), dataset_id=DATASET_MAIN, name="legacy_notes.md", owner_id=owner)
@@ -50,6 +51,7 @@ async def sqlite_chunk_lineage(monkeypatch):
 
     chunk_valid = uuid4()
     chunk_orphan = uuid4()
+    chunk_non_chunk_type = uuid4()
     chunk_ambiguous = uuid4()
     chunk_wrong_dataset = uuid4()
     chunk_already_stamped = uuid4()
@@ -62,45 +64,50 @@ async def sqlite_chunk_lineage(monkeypatch):
                 data_valid,
                 data_second,
                 data_foreign,
-                Edge(
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_valid,
                     user_id=owner,
                     data_id=data_valid.id,
                     dataset_id=DATASET_MAIN,
-                    source_node_id=chunk_valid,
-                    destination_node_id=data_valid.id,
-                    relationship_name="is_part_of",
+                    type="DocumentChunk",
+                    indexed_fields=[],
                 ),
-                Edge(
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_non_chunk_type,
                     user_id=owner,
                     data_id=data_valid.id,
                     dataset_id=DATASET_MAIN,
-                    source_node_id=chunk_ambiguous,
-                    destination_node_id=data_valid.id,
-                    relationship_name="is_part_of",
+                    type="Entity",
+                    indexed_fields=[],
                 ),
-                Edge(
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_ambiguous,
+                    user_id=owner,
+                    data_id=data_valid.id,
+                    dataset_id=DATASET_MAIN,
+                    type="DocumentChunk",
+                    indexed_fields=[],
+                ),
+                Node(
+                    id=uuid4(),
+                    slug=chunk_ambiguous,
                     user_id=owner,
                     data_id=data_second.id,
                     dataset_id=DATASET_MAIN,
-                    source_node_id=chunk_ambiguous,
-                    destination_node_id=data_second.id,
-                    relationship_name="is_part_of",
+                    type="DocumentChunk",
+                    indexed_fields=[],
                 ),
-                Edge(
+                Node(
                     id=uuid4(),
-                    slug=uuid4(),
+                    slug=chunk_wrong_dataset,
                     user_id=owner,
                     data_id=data_foreign.id,
                     dataset_id=DATASET_MAIN,
-                    source_node_id=chunk_wrong_dataset,
-                    destination_node_id=data_foreign.id,
-                    relationship_name="is_part_of",
+                    type="DocumentChunk",
+                    indexed_fields=[],
                 ),
             ]
         )
@@ -123,6 +130,7 @@ async def sqlite_chunk_lineage(monkeypatch):
         "data_second": str(data_second.id),
         "chunk_valid": str(chunk_valid),
         "chunk_orphan": str(chunk_orphan),
+        "chunk_non_chunk_type": str(chunk_non_chunk_type),
         "chunk_ambiguous": str(chunk_ambiguous),
         "chunk_wrong_dataset": str(chunk_wrong_dataset),
         "chunk_already_stamped": str(chunk_already_stamped),
@@ -171,6 +179,14 @@ async def test_chunks_retriever_end_to_end_resolves_only_unambiguous_legacy_chun
             score=0.15,
         ),
         SimpleNamespace(
+            id=sqlite_chunk_lineage["chunk_non_chunk_type"],
+            payload={
+                "id": sqlite_chunk_lineage["chunk_non_chunk_type"],
+                "text": "Non-DocumentChunk node type.",
+            },
+            score=0.18,
+        ),
+        SimpleNamespace(
             id=sqlite_chunk_lineage["chunk_ambiguous"],
             payload={"id": sqlite_chunk_lineage["chunk_ambiguous"], "text": "Ambiguous chunk."},
             score=0.20,
@@ -185,7 +201,7 @@ async def test_chunks_retriever_end_to_end_resolves_only_unambiguous_legacy_chun
         ),
     ]
 
-    retriever = ChunksRetriever(top_k=5)
+    retriever = ChunksRetriever(top_k=6)
     token = current_dataset_id.set(DATASET_MAIN)
     try:
         with patch(
@@ -211,7 +227,7 @@ async def test_chunks_retriever_end_to_end_resolves_only_unambiguous_legacy_chun
     items = normalize_search_payload(search_payload)
     entries = [ResponseGraphEntry(**item.model_dump(), source="graph") for item in items]
 
-    assert len(entries) == 5
+    assert len(entries) == 6
     # 1. Unambiguous 1:1 legacy chunk gets canonical data_id and document_name
     assert entries[0].metadata == {
         "data_id": sqlite_chunk_lineage["data_valid"],
@@ -226,10 +242,11 @@ async def test_chunks_retriever_end_to_end_resolves_only_unambiguous_legacy_chun
         "chunk_index": 1,
         "document_name": "stamped.md",
     }
-    # 3-5. Orphan, ambiguous, and wrong-dataset Data rows must NOT gain data_id
+    # 3-6. Orphan, non-DocumentChunk, ambiguous, and wrong-dataset Data rows must NOT gain data_id
     assert "data_id" not in entries[2].metadata
     assert "data_id" not in entries[3].metadata
     assert "data_id" not in entries[4].metadata
+    assert "data_id" not in entries[5].metadata
 
 
 @pytest.mark.asyncio
@@ -375,3 +392,113 @@ async def test_bm25_chunks_retriever_resolves_legacy_chunk_without_mutating_cach
     )
     assert items[0].metadata["data_id"] == sqlite_chunk_lineage["data_valid"]
     assert items[0].metadata["document_name"] == "legacy_notes.md"
+
+
+@pytest.mark.asyncio
+async def test_chunks_retriever_top_k_none_batches_1200_legacy_chunks_under_sqlite_999_bind_limit(
+    monkeypatch,
+):
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+    )
+    applied_limits: list[int] = []
+    select_param_counts: list[int] = []
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _configure_limit(dbapi_connection, _connection_record):
+        raw_conn = getattr(dbapi_connection, "_connection", dbapi_connection)
+        raw_conn = getattr(raw_conn, "_conn", raw_conn)
+        raw_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+        applied_limits.append(raw_conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER))
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def _record_select(_conn, _cursor, statement, parameters, _context, _executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            select_param_counts.append(len(parameters))
+
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Dataset.__table__.create)
+        await conn.run_sync(Data.__table__.create)
+        await conn.run_sync(Node.__table__.create)
+
+    owner = uuid4()
+    data_valid = Data(id=uuid4(), dataset_id=DATASET_MAIN, name="bulk_legacy.md", owner_id=owner)
+    total_chunks = 1200
+    chunk_ids = [uuid4() for _ in range(total_chunks)]
+
+    async with sessions() as db:
+        db.add(Dataset(id=DATASET_MAIN, name="main_dataset", owner_id=owner))
+        db.add(data_valid)
+        db.add_all(
+            [
+                Node(
+                    id=uuid4(),
+                    slug=cid,
+                    user_id=owner,
+                    data_id=data_valid.id,
+                    dataset_id=DATASET_MAIN,
+                    type="DocumentChunk",
+                    indexed_fields=[],
+                )
+                for cid in chunk_ids
+            ]
+        )
+        await db.commit()
+
+    @asynccontextmanager
+    async def get_async_session():
+        async with sessions() as session:
+            yield session
+
+    monkeypatch.setattr(
+        document_sources,
+        "get_relational_engine",
+        lambda: SimpleNamespace(get_async_session=get_async_session),
+    )
+
+    try:
+        assert applied_limits == [999]
+        select_param_counts.clear()
+        hits = [
+            SimpleNamespace(
+                id=str(cid),
+                payload={"id": str(cid), "text": f"Legacy chunk {idx}.", "chunk_index": idx},
+                score=0.01,
+            )
+            for idx, cid in enumerate(chunk_ids)
+        ]
+
+        retriever = ChunksRetriever(top_k=None)
+        token = current_dataset_id.set(DATASET_MAIN)
+        try:
+            with patch(
+                "cognee.modules.retrieval.chunks_retriever.get_unified_engine",
+                AsyncMock(return_value=_unified_with_hits(hits)),
+            ):
+                retrieved = await retriever.get_retrieved_objects("bulk legacy")
+                completion = await retriever.get_completion_from_context(
+                    "bulk legacy", retrieved, context=None
+                )
+        finally:
+            current_dataset_id.reset(token)
+
+        assert select_param_counts == [502, 502, 202]
+        assert all(count <= 999 for count in select_param_counts)
+
+        items = normalize_search_payload(
+            SearchResultPayload(
+                result_object=retrieved,
+                completion=completion,
+                search_type=SearchType.CHUNKS,
+                dataset_id=DATASET_MAIN,
+                dataset_name="main_dataset",
+            )
+        )
+        assert len(items) == total_chunks
+        expected_doc_id = str(data_valid.id)
+        assert all(item.metadata.get("data_id") == expected_doc_id for item in items)
+        assert all(item.metadata.get("document_name") == "bulk_legacy.md" for item in items)
+    finally:
+        await engine.dispose()
