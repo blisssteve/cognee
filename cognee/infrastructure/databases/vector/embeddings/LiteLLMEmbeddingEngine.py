@@ -268,19 +268,19 @@ class LiteLLMEmbeddingEngine(EmbeddingEngine):
             - EmbeddingResult: A vector per input text and the input tokens consumed.
         """
 
-        sanitized_text_input = sanitize_embedding_text_inputs(text)
+        text_list: list[str] = [text] if isinstance(text, str) else list(text)
 
         # Some callers (notably graph visualization) can pass an unbounded
         # list directly to the embedding engine. Enforce the configured
         # provider batch size here as the final safety boundary; Gemini's
         # BatchEmbedContents endpoint rejects requests containing >100 items.
-        if self.batch_size and self.batch_size > 0 and len(sanitized_text_input) > self.batch_size:
+        # Slice the original inputs before sanitization so recursive calls
+        # still map blank/whitespace strings back to zero vectors.
+        if self.batch_size and self.batch_size > 0 and len(text_list) > self.batch_size:
             vectors: list[list[float]] = []
             total_tokens = 0
-            for start in range(0, len(sanitized_text_input), self.batch_size):
-                part = await self.embed_text(
-                    sanitized_text_input[start : start + self.batch_size]
-                )
+            for start in range(0, len(text_list), self.batch_size):
+                part = await self.embed_text(text_list[start : start + self.batch_size])
                 vectors.extend(part)
                 # EmbeddingResult.tokens raises ValueError when the provider did
                 # not report a count; treat that as 0 rather than aborting the
@@ -290,6 +290,8 @@ class LiteLLMEmbeddingEngine(EmbeddingEngine):
                 except ValueError:
                     pass
             return EmbeddingResult(vectors=vectors, tokens=total_tokens)
+
+        sanitized_text_input = sanitize_embedding_text_inputs(text_list)
 
         try:
             if self.mock:
@@ -346,6 +348,7 @@ class LiteLLMEmbeddingEngine(EmbeddingEngine):
                     if self.input_type:
                         embedding_kwargs["input_type"] = self.input_type
 
+                    # Ensure each attempt does not hang indefinitely
                     # Ensure each attempt does not hang indefinitely. The
                     # deadline is TOTAL per attempt and starts before any
                     # network I/O, so under large loads a request can spend

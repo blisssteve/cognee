@@ -1,6 +1,6 @@
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any, cast
+from typing import Annotated, Any
 from urllib.parse import urlparse
 from uuid import UUID
 
@@ -8,16 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select
 
 from cognee import __version__ as cognee_version
 from cognee import datasets
 from cognee.api.DTO import InDTO, OutDTO
 from cognee.api.v1.datasets.dto import DataDTO, DeleteDataReceiptDTO
 from cognee.api.v1.exceptions import DataNotFoundError
-from cognee.context_global_variables import set_database_global_context_variables
 from cognee.exceptions import CogneeApiError
-from cognee.infrastructure.databases.graph import get_graph_engine
 from cognee.infrastructure.databases.relational import get_relational_engine
 from cognee.infrastructure.locks import dataset_schema_lock
 from cognee.modules.data.content_hash import normalize_content_hash
@@ -46,7 +43,7 @@ from cognee.modules.graph_models import (
     format_validation_error,
     merge_graph_schema,
 )
-from cognee.modules.pipelines.models import PipelineRun, PipelineRunStatus
+from cognee.modules.pipelines.models import PipelineRunStatus
 from cognee.modules.users.methods import get_authenticated_user
 from cognee.modules.users.models import User
 from cognee.modules.users.permissions.methods import get_all_user_permission_datasets
@@ -514,57 +511,6 @@ def get_datasets_router() -> APIRouter:
         )
 
         return await datasets.delete_data(dataset_id, data_id, user)
-
-    @router.get("/graph-summary", response_model=list[DatasetGraphSummaryDTO])
-    async def get_dataset_graph_summary(
-        dataset_ids: Annotated[
-            list[UUID] | None,
-            Query(
-                description=(
-                    "Dataset UUIDs to summarize. Omit to summarize every dataset the caller can read."
-                )
-            ),
-        ] = None,
-        user: User = Depends(get_authenticated_user),
-    ):
-        """Return lightweight node and edge counts for readable datasets."""
-        authorized_datasets = await get_authorized_existing_datasets(dataset_ids, "read", user)
-        db_engine = get_relational_engine()
-        summaries = []
-
-        async with db_engine.get_async_session() as session:
-            for dataset in authorized_datasets:
-                dataset_id = cast(UUID, dataset.id)
-                owner_id = cast(UUID, dataset.owner_id)
-                latest_pipeline_run_id = await session.scalar(
-                    select(PipelineRun.pipeline_run_id)
-                    .where(
-                        PipelineRun.dataset_id == dataset_id,
-                        PipelineRun.pipeline_name == "cognify_pipeline",
-                        PipelineRun.status == PipelineRunStatus.DATASET_PROCESSING_COMPLETED,
-                    )
-                    .order_by(PipelineRun.created_at.desc())
-                    .limit(1)
-                )
-
-                async with set_database_global_context_variables(dataset_id, owner_id):
-                    graph_engine = await get_graph_engine()
-                    node_count = await graph_engine.query("MATCH (n:Node) RETURN COUNT(n)", {})
-                    edge_count = await graph_engine.query(
-                        "MATCH ()-[r:EDGE]->() RETURN COUNT(r)", {}
-                    )
-
-                summaries.append(
-                    DatasetGraphSummaryDTO(
-                        dataset_id=dataset_id,
-                        pipeline_run_id=latest_pipeline_run_id,
-                        num_nodes=node_count[0][0] if node_count else 0,
-                        num_edges=edge_count[0][0] if edge_count else 0,
-                        computed_at=datetime.now(timezone.utc),
-                    )
-                )
-
-        return summaries
 
     @router.get("/{dataset_id}/graph", response_model=GraphDTO)
     async def get_dataset_graph(

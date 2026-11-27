@@ -20,11 +20,9 @@ class TikTokenTokenizer(TokenizerInterface):
         self.max_completion_tokens = max_completion_tokens
         # Initialize TikToken for GPT based on model
         if model:
-            try:
-                self.tokenizer = tiktoken.encoding_for_model(model)
-            except KeyError:
-                self.tokenizer = tiktoken.get_encoding("cl100k_base")
+            self.tokenizer = tiktoken.encoding_for_model(model)
         else:
+            # Use default if model not provided
             self.tokenizer = tiktoken.get_encoding("cl100k_base")
 
     def extract_tokens(self, text: str) -> list[Any]:

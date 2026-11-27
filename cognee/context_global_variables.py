@@ -477,36 +477,6 @@ class DatabaseContextManager:
         if not backend_access_control_enabled():
             return
 
-        # In subprocess mode each adapter's child process holds an
-        # exclusive flock() on the DB file. Evict the cached entry on
-        # context exit so the next caller creates a fresh subprocess.
-        # Do not call close() on a borrowed proxy here: with the leased
-        # cache, eviction already requests close once outstanding proxy
-        # users release it. Forcing close on the proxy can invalidate an
-        # adapter that another concurrent pipeline is still using.
-        #
-        # Check the cache before evicting — if the entry was already
-        # removed (e.g. by delete_dataset), do not call create because
-        # that would manufacture a new adapter and re-create the deleted
-        # database on disk.
-        g_cfg = get_graph_context_config()
-        if g_cfg.get("graph_database_subprocess_enabled"):
-            from cognee.infrastructure.databases.graph.get_graph_engine import (
-                graph_engine_cache,
-            )
-
-            if graph_engine_cache.is_cached(**g_cfg):
-                graph_engine_cache.evict(**g_cfg)
-
-        v_cfg = get_vectordb_context_config()
-        if v_cfg.get("vector_db_subprocess_enabled"):
-            from cognee.infrastructure.databases.vector.create_vector_engine import (
-                vector_engine_cache,
-            )
-
-            if vector_engine_cache.is_cached(**v_cfg):
-                vector_engine_cache.evict(**v_cfg)
-
         from cognee.infrastructure.databases.dataset_queue import dataset_queue
 
         await dataset_queue().release_slot_for(self._dataset)

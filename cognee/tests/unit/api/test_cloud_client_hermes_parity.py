@@ -98,53 +98,26 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-# ===== Auth header parity: JWT vs opaque vs empty =====
+# ===== Auth header & session setup =====
 
 
-def test_auth_jwt_like_token_uses_bearer():
-    # A signed JWT: header.payload.signature — three dot-separated segments.
-    jwt = "eyJhbGci.eyJzdWIi.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
-    client = CloudClient(service_url="https://example.test", api_key=jwt)
-    assert client._auth_headers() == {"Authorization": f"Bearer {jwt}"}
-
-
-def test_auth_opaque_key_uses_x_api_key():
+def test_session_attaches_x_api_key_header():
     client = CloudClient(service_url="https://example.test", api_key="ck_live_abc123xyz")
-    assert client._auth_headers() == {"X-Api-Key": "ck_live_abc123xyz"}
-
-
-def test_auth_empty_key_sends_no_auth_header():
-    client = CloudClient(service_url="https://example.test", api_key="")
-    assert client._auth_headers() == {}
-
-
-def test_auth_none_key_sends_no_auth_header():
-    # CloudClient.__init__ types api_key as str, but push()/serve() fall back
-    # to env vars that may yield None — must not raise.
-    client = CloudClient(service_url="https://example.test", api_key=None)  # type: ignore[arg-type]
-    assert client._auth_headers() == {}
-
-
-def test_session_is_built_with_resolved_auth_headers():
-    # The cached session must carry the resolved auth header (Bearer for JWT),
-    # proving _get_session wires _auth_headers() into every request.
-    jwt = "aa.bb.cc"
-    client = CloudClient(service_url="https://example.test", api_key=jwt)
 
     async def run():
         session = await client._get_session()
         try:
-            assert session._default_headers.get("Authorization") == f"Bearer {jwt}"
+            assert session._default_headers.get("X-Api-Key") == "ck_live_abc123xyz"
         finally:
             await session.close()
 
     _run(run())
 
 
-# ===== remember(): dataset_id preference =====
+# ===== remember(): dataset_id forwarding =====
 
 
-def test_remember_prefers_dataset_id_over_name():
+def test_remember_forwards_dataset_id_with_dataset_name():
     client = CloudClient(service_url="https://example.test", api_key="k")
     fake = _FakeFormSession()
     dataset_id = uuid4()
@@ -159,8 +132,7 @@ def test_remember_prefers_dataset_id_over_name():
 
     _run(run())
 
-    names = [n for n, _v in _form_fields(fake.last_form) if n in ("datasetId", "datasetName")]
-    assert names == ["datasetId"], names
+    assert _field_values(fake.last_form, "datasetName") == ["main_dataset"]
     assert _field_values(fake.last_form, "datasetId") == [str(dataset_id)]
 
 
@@ -282,6 +254,28 @@ def test_remember_explicit_ontology_key_beats_config():
     assert _field_values(fake.last_form, "ontology_key") == ["explicit-key"]
 
 
+def test_remember_omits_ontology_key_for_session_writes():
+    client = CloudClient(service_url="https://example.test", api_key="k")
+    fake = _FakeFormSession()
+
+    async def run():
+        with patch.object(client, "_get_session", return_value=fake):
+            await client.remember(
+                "hello",
+                dataset_name="ds",
+                session_id="sess-1",
+                node_set=["user_context"],
+                ontology_key=["ont-a1b2"],
+                config={"ontology_config": {"ontology_keys": ["ont-config"]}},
+            )
+
+    _run(run())
+
+    assert _field_values(fake.last_form, "session_id") == ["sess-1"]
+    assert _field_values(fake.last_form, "node_set") == ["user_context"]
+    assert _field_values(fake.last_form, "ontology_key") == []
+
+
 # ===== remember(): graph_model JSON =====
 
 
@@ -303,7 +297,7 @@ def test_remember_forwards_graph_model_as_json_string():
     assert json.loads(raw[0]) == schema  # round-trips to the same dict
 
 
-# ===== remember(): explicit boolean background =====
+# ===== remember(): background & self_improvement =====
 
 
 def test_remember_explicit_background_true_sent_as_true():
@@ -319,9 +313,7 @@ def test_remember_explicit_background_true_sent_as_true():
     assert _field_values(fake.last_form, "run_in_background") == ["true"]
 
 
-def test_remember_explicit_background_false_sent_explicitly():
-    # False must be forwarded (not omitted), so the server uses the caller's
-    # explicit choice rather than its own default.
+def test_remember_explicit_background_false_omitted():
     client = CloudClient(service_url="https://example.test", api_key="k")
     fake = _FakeFormSession()
 
@@ -331,10 +323,10 @@ def test_remember_explicit_background_false_sent_explicitly():
 
     _run(run())
 
-    assert _field_values(fake.last_form, "run_in_background") == ["false"]
+    assert _field_values(fake.last_form, "run_in_background") == []
 
 
-def test_remember_forwards_self_improvement_and_plural_session_ids_as_form_fields():
+def test_remember_forwards_self_improvement_and_omits_retired_plural_session_ids():
     client = CloudClient(service_url="https://example.test", api_key="k")
     fake = _FakeFormSession()
 
@@ -350,10 +342,10 @@ def test_remember_forwards_self_improvement_and_plural_session_ids_as_form_field
     _run(run())
 
     assert _field_values(fake.last_form, "self_improvement") == ["false"]
-    assert _field_values(fake.last_form, "session_ids") == ["session-a", "session-b"]
+    assert _field_values(fake.last_form, "session_ids") == []
 
 
-# ===== improve(): UUID / UUID-string dataset identity =====
+# ===== improve(): UUID vs name dataset identity =====
 
 
 def test_improve_uuid_dataset_forwarded_as_dataset_id():
@@ -364,23 +356,6 @@ def test_improve_uuid_dataset_forwarded_as_dataset_id():
     async def run():
         with patch.object(client, "_get_session", return_value=fake):
             await client.improve(dataset_id)
-
-    _run(run())
-
-    assert fake.last_json["dataset_id"] == str(dataset_id)
-    assert "dataset_name" not in fake.last_json
-
-
-def test_improve_uuid_string_forwarded_as_dataset_id():
-    # A UUID passed as a string (the common case from the SDK / env vars) must
-    # be treated as an id, not a name.
-    client = CloudClient(service_url="https://example.test", api_key="k")
-    fake = _FakeJsonSession()
-    dataset_id = uuid4()
-
-    async def run():
-        with patch.object(client, "_get_session", return_value=fake):
-            await client.improve(str(dataset_id))
 
     _run(run())
 
@@ -482,7 +457,7 @@ def test_improve_forwards_dto_task_fields_and_data():
     assert fake.last_json["data"] == "custom source text"
 
 
-def test_improve_preserves_explicit_empty_dto_values():
+def test_improve_forwards_explicit_review_conflicts_and_empty_data():
     client = CloudClient(service_url="https://example.test", api_key="k")
     fake = _FakeJsonSession()
 
@@ -490,26 +465,16 @@ def test_improve_preserves_explicit_empty_dto_values():
         with patch.object(client, "_get_session", return_value=fake):
             await client.improve(
                 "ds",
-                extraction_tasks=[],
-                enrichment_tasks=[],
                 data="",
-                session_ids=[],
                 node_name=[],
-                run_in_background=False,
-                build_global_context_index=False,
-                build_truth_subspace=False,
+                review_conflicts=True,
             )
 
     _run(run())
 
-    assert fake.last_json["extraction_tasks"] == []
-    assert fake.last_json["enrichment_tasks"] == []
     assert fake.last_json["data"] == ""
-    assert fake.last_json["session_ids"] == []
     assert fake.last_json["node_name"] == []
-    assert fake.last_json["run_in_background"] is False
-    assert fake.last_json["build_global_context_index"] is False
-    assert fake.last_json["build_truth_subspace"] is False
+    assert fake.last_json["review_conflicts"] is True
 
 
 def test_forget_forwards_canonical_dataset_uuid():
@@ -526,7 +491,7 @@ def test_forget_forwards_canonical_dataset_uuid():
     assert fake.last_json == {"dataset_id": str(dataset_id)}
 
 
-# ===== recall(): explicit only_context false/true =====
+# ===== recall(): only_context & record_context_usage =====
 
 
 def test_recall_forwards_only_context_true():
@@ -535,16 +500,15 @@ def test_recall_forwards_only_context_true():
 
     async def run():
         with patch.object(client, "_get_session", return_value=fake):
-            await client.recall("query", only_context=True)
+            await client.recall("query", only_context=True, record_context_usage=True)
 
     _run(run())
 
     assert fake.last_json["only_context"] is True
+    assert fake.last_json["record_context_usage"] is True
 
 
-def test_recall_forwards_only_context_false_explicitly():
-    # False must round-trip — not be dropped — so the caller's explicit
-    # narrowing/ widening is honoured server-side.
+def test_recall_omits_falsy_only_context():
     client = CloudClient(service_url="https://example.test", api_key="k")
     fake = _FakeJsonSession()
 
@@ -554,7 +518,7 @@ def test_recall_forwards_only_context_false_explicitly():
 
     _run(run())
 
-    assert fake.last_json["only_context"] is False
+    assert "only_context" not in fake.last_json
 
 
 def test_recall_forwards_dataset_ids_as_strings():

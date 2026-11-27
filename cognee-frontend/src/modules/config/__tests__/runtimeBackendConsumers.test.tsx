@@ -7,7 +7,6 @@ import LocalSignInForm from "@/app/(auth)/local-login/partials/LocalSignInForm";
 import RuntimeConfigScript from "@/modules/config/RuntimeConfigScript";
 import nextConfig from "../../../../next.config";
 import { getLocalApiUrl } from "@/modules/users/getLocalApiUrl";
-import getLocalApiUrlDefault from "@/utils/getLocalApiUrl";
 
 jest.mock("@mantine/core", () => ({
   Flex: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -93,10 +92,9 @@ it("renders only the public URL into RuntimeConfigScript and never leaks COGNEE_
   const { container, rerender } = render(<RuntimeConfigScript />);
   expect(container.innerHTML).not.toContain("cognee.internal");
   expect(getLocalApiUrl()).toBe("https://public.example.test");
-  expect(getLocalApiUrlDefault()).toBe("https://public.example.test");
 
   delete process.env.COGNEE_BACKEND_URL;
   rerender(<RuntimeConfigScript />);
   expect(container.innerHTML).not.toContain("cognee.internal");
-  expect(getLocalApiUrlDefault()).toBe("https://ui.example.test:8000");
+  expect(getLocalApiUrl()).toBe("https://ui.example.test:8000");
 });

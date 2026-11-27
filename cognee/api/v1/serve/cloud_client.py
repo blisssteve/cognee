@@ -226,25 +226,22 @@ class CloudClient:
 
         # Repeated Form fields — one part per tag/key. The server reads these
         # as List[str]. node_set tags extracted entities into named sets;
-        # ontology_key grounds extraction in previously uploaded ontologies.
+        # ontology_key grounds extraction in previously uploaded ontologies
+        # (permanent writes only — the server rejects ontology_key alongside
+        # session_id).
         for tag in _as_str_list(kwargs.get("node_set")):
             form.add_field("node_set", tag)
 
-        # ontology_key may arrive directly, as ontology_keys, or nested in a
-        # config dict the caller built from ontology registration results.
-        ontology_keys = kwargs.get("ontology_key") or kwargs.get("ontology_keys")
-        if not ontology_keys:
-            config = kwargs.get("config")
-            if isinstance(config, dict):
-                ontology_keys = config.get("ontology_config", {}).get("ontology_keys")
-        for key in _as_str_list(ontology_keys):
-            form.add_field("ontology_key", key)
-
-        graph_model = kwargs.get("graph_model")
-        if graph_model is not None:
-            if not isinstance(graph_model, str):
-                graph_model = json.dumps(graph_model)
-            form.add_field("graph_model", graph_model)
+        if not kwargs.get("session_id"):
+            # ontology_key may arrive directly, as ontology_keys, or nested in a
+            # config dict the caller built from ontology registration results.
+            ontology_keys = kwargs.get("ontology_key") or kwargs.get("ontology_keys")
+            if not ontology_keys:
+                config = kwargs.get("config")
+                if isinstance(config, dict):
+                    ontology_keys = config.get("ontology_config", {}).get("ontology_keys")
+            for key in _as_str_list(ontology_keys):
+                form.add_field("ontology_key", key)
 
         # Code repos travel as spec strings in the 'raw_data' form field —
         # the server clones git URLs itself and reads local paths from its own

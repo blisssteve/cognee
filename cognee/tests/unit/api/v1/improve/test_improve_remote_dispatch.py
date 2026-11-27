@@ -26,24 +26,31 @@ async def test_improve_forwards_explicit_remote_controls(monkeypatch):
     result = await improve(
         dataset=dataset_id,
         run_in_background=True,
+        extraction_tasks=["extract_entities"],
         node_name=["hermes_agent"],
         session_ids=["session-1"],
         build_global_context_index=True,
         build_truth_subspace=True,
+        review_conflicts=True,
     )
 
     assert result.memify_run == {"status": "running"}
     assert captured == {
         "dataset": dataset_id,
         "run_in_background": True,
+        "extraction_tasks": ["extract_entities"],
         "node_name": ["hermes_agent"],
         "session_ids": ["session-1"],
         "build_global_context_index": True,
         "build_truth_subspace": True,
-        # review_conflicts is always forwarded (default False) so the remote
-        # server-side ImprovePayloadDTO accepts it; parity requires the wire.
-        "review_conflicts": False,
+        "review_conflicts": True,
     }
+
+
+def test_improve_config_defaults_review_conflicts_true():
+    from cognee.modules.improve.config import ImproveConfig
+
+    assert ImproveConfig().review_conflicts is True
 
 
 def test_improve_payload_accepts_truth_subspace_flag():

@@ -12,7 +12,6 @@ import getMyUserId from "@/modules/apiKeys/getMyUserId";
 import { TrackPageView, trackEvent } from "@/modules/analytics";
 import { isCloudEnvironment } from "@/utils";
 import { notifications } from "@mantine/notifications";
-import getLocalApiUrl from "@/utils/getLocalApiUrl";
 
 function StatusDot({ label, ready }: { label: string; ready: boolean }) {
   return (
@@ -49,7 +48,6 @@ function CheckIcon() {
 }
 
 export default function ApiKeysPage() {
-  const localApiUrl = getLocalApiUrl();
   const { cogniInstance, serviceUrl, isInitializing } = useCogniInstance();
   const { tenant, hasAccess, tenantReady } = useTenant();
   const isCloud = isCloudEnvironment();

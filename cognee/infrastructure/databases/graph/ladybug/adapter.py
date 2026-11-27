@@ -1124,12 +1124,7 @@ class LadybugAdapter(GraphDBInterface):
         # because ``close()`` may be invoked from a foreign loop via
         # ``closing_lru_cache._start_close`` running ``asyncio.run``.
         if executor is not None:
-            try:
-                await asyncio.to_thread(executor.shutdown, True)
-            except (asyncio.CancelledError, RuntimeError):
-                # Event loop shut down before executor finished — benign,
-                # resources are released at interpreter exit.
-                pass
+            await asyncio.to_thread(executor.shutdown, True)
         # In subprocess mode, ``_drop_native_resources`` calls
         # ``self.connection.close()`` and ``self.db.close()`` which are
         # proxy RPCs through ``session.call(...)`` and can block on
@@ -1137,10 +1132,7 @@ class LadybugAdapter(GraphDBInterface):
         # don't freeze the event loop. Local mode stays sync — closing
         # an in-process Ladybug Database/Connection is fast.
         if self._subprocess_mode:
-            try:
-                await asyncio.to_thread(self._drop_native_resources)
-            except (asyncio.CancelledError, RuntimeError):
-                pass
+            await asyncio.to_thread(self._drop_native_resources)
         else:
             self._drop_native_resources()
         if self._session is not None:

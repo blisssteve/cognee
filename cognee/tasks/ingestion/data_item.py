@@ -26,11 +26,10 @@ class DataItem:
     node_set: list[str] | None = None
     # When True, ``data`` (a str) is stored verbatim as a text document and
     # never interpreted as an http(s) URL, an s3:// path, or a local file
-    # path. Used by preserve-mode COGX restore (literal archived content)
-    # and when text comes from a field the caller does not control (e.g.
-    # a synced document's body), since such text can legitimately be just
-    # a URL or an existing path, and reading it as one would fetch or read
-    # something the caller never asked to ingest.
+    # path. Set this on any DataItem whose text came from a field the caller
+    # does not control (e.g. a synced document's body), since such text can
+    # legitimately be just a URL or an existing path, and reading it as one
+    # would fetch or read something the caller never asked to ingest.
     literal_text: bool = False
     # When True, ``data`` (a str) is a file path cognee produced itself, a
     # document of a repository it cloned from an admitted URL, so the

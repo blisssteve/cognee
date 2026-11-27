@@ -110,12 +110,8 @@ class OpenAIAdapter(GenericAPIAdapter):
                 litellm.completion, mode=instructor.Mode(self.instructor_mode)
             )
         else:
-            self.aclient = instructor.from_litellm(
-                litellm.acompletion, mode=instructor.Mode(self.instructor_mode)
-            )
-            self.client = instructor.from_litellm(
-                litellm.completion, mode=instructor.Mode(self.instructor_mode)
-            )
+            self.aclient = instructor.from_litellm(litellm.acompletion)
+            self.client = instructor.from_litellm(litellm.completion)
 
         self.streaming = streaming
 

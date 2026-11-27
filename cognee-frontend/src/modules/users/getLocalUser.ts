@@ -1,5 +1,5 @@
 import CogneeUser from "./CogneeUser";
-import getLocalApiUrl from "@/utils/getLocalApiUrl";
+import { getLocalApiUrl } from "@/modules/users/getLocalApiUrl";
 
 export default async function getLocalUser(): Promise<CogneeUser | null> {
   const localApiUrl = getLocalApiUrl();

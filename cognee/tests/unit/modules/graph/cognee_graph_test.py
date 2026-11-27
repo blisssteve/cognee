@@ -175,7 +175,7 @@ async def test_project_graph_from_db_empty_id_filter_does_not_fallback_to_full_g
     )
 
     with pytest.raises(
-        EntityNotFoundError, match="Empty ID-filtered graph projected from the database."
+        EntityNotFoundError, match="Empty graph projected from the database."
     ):
         await graph.project_graph_from_db(
             adapter=mock_adapter,

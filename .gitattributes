@@ -3,7 +3,3 @@ notebooks/** linguist-vendored
 
 # Ensure shell scripts always use LF line endings (fixes Docker on Windows)
 *.sh text eol=lf
-
-# This Python source arrived upstream with mixed CRLF/LF endings; pin LF so
-# git diff --check and future merges do not treat carriage returns as whitespace.
-cognee/modules/data/methods/get_deletion_counts.py text eol=lf

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from cognee.modules.pipelines.models.DataItemStatus import DataItemStatus
 from cognee.modules.pipelines.operations.run_tasks_data_item import (
+    _assign_pipeline_status_slot,
     _missing_local_file_reason,
     _should_retry_errored_items,
 )
@@ -45,3 +46,26 @@ def test_retry_errored_items_env_override(monkeypatch):
     monkeypatch.setenv("COGNEE_RETRY_ERRORED_ITEMS", "true")
 
     assert _should_retry_errored_items() is True
+
+
+def test_assign_pipeline_status_slot_replaces_outer_and_inner_dicts():
+    original_inner = {"other-ds": "DATA_ITEM_PROCESSING_COMPLETED"}
+    original_outer = {"cognify_pipeline": original_inner}
+    data = SimpleNamespace(pipeline_status=original_outer)
+
+    _assign_pipeline_status_slot(
+        data,
+        "cognify_pipeline",
+        "target-ds",
+        DataItemStatus.DATA_ITEM_PROCESSING_ERRORED,
+    )
+
+    assert data.pipeline_status is not original_outer
+    assert data.pipeline_status["cognify_pipeline"] is not original_inner
+    assert original_inner == {"other-ds": "DATA_ITEM_PROCESSING_COMPLETED"}
+    assert data.pipeline_status == {
+        "cognify_pipeline": {
+            "other-ds": "DATA_ITEM_PROCESSING_COMPLETED",
+            "target-ds": DataItemStatus.DATA_ITEM_PROCESSING_ERRORED,
+        }
+    }

@@ -1,7 +1,7 @@
 import importlib
-import importlib.metadata
 import pathlib
 import runpy
+import zipfile
 from types import SimpleNamespace
 
 import pytest
@@ -14,16 +14,12 @@ PROJECT_ROOT = next(
     if (parent / "patches" / "patch_adapter.py").is_file()
 )
 PATCH_SCRIPT = PROJECT_ROOT / "patches" / "patch_adapter.py"
+PINNED_WHEEL = PROJECT_ROOT / "patches" / "cognee_community_hybrid_adapter_falkor-0.4.0-py3-none-any.whl"
 
 
-def _installed_adapter_source() -> pathlib.Path:
-    distribution = importlib.metadata.distribution("cognee-community-hybrid-adapter-falkor")
-    adapter_file = next(
-        file
-        for file in distribution.files or []
-        if str(file).endswith("cognee_community_hybrid_adapter_falkor/falkor_adapter.py")
-    )
-    return pathlib.Path(str(distribution.locate_file(adapter_file)))
+def _installed_adapter_bytes() -> bytes:
+    with zipfile.ZipFile(PINNED_WHEEL) as zf:
+        return zf.read("cognee_community_hybrid_adapter_falkor/falkor_adapter.py")
 
 
 def _run_patch(monkeypatch: pytest.MonkeyPatch, adapter_path: pathlib.Path) -> None:
@@ -40,7 +36,7 @@ def _run_patch(monkeypatch: pytest.MonkeyPatch, adapter_path: pathlib.Path) -> N
 
 def test_patch_adds_seed_anchored_id_filter_and_is_idempotent(tmp_path, monkeypatch):
     adapter_path = tmp_path / "falkor_adapter.py"
-    adapter_path.write_bytes(_installed_adapter_source().read_bytes())
+    adapter_path.write_bytes(_installed_adapter_bytes())
 
     _run_patch(monkeypatch, adapter_path)
     first_pass = adapter_path.read_text()
@@ -50,14 +46,16 @@ def test_patch_adds_seed_anchored_id_filter_and_is_idempotent(tmp_path, monkeypa
     assert "MATCH (seed)-[r]->(other)" in first_pass
     assert "MATCH (other)-[r]->(seed)" in first_pass
     assert "MATCH (src)-[r]->(dst)" not in first_pass
-    assert "existing_indexes: set[int]" in first_pass
+    assert "edge_by_key: dict[tuple[str, str, str], EdgeData]" in first_pass
 
 
 def test_patch_rejects_preexisting_unbounded_id_filter(tmp_path, monkeypatch):
     import re as _re
 
     adapter_path = tmp_path / "falkor_adapter.py"
-    source = _installed_adapter_source().read_text()
+    adapter_path.write_bytes(_installed_adapter_bytes())
+    _run_patch(monkeypatch, adapter_path)
+    source = adapter_path.read_text()
     bad_method = """    async def get_id_filtered_graph_data(self, target_ids: list[str]):
         result = await self.query(
             "MATCH (src)-[r]->(dst) WHERE src.id IN $target_ids OR dst.id IN $target_ids",
@@ -97,7 +95,9 @@ def test_patch_self_heals_unbounded_stream_graph_data(tmp_path, monkeypatch):
     import re as _re
 
     adapter_path = tmp_path / "falkor_adapter.py"
-    source = _installed_adapter_source().read_text()
+    adapter_path.write_bytes(_installed_adapter_bytes())
+    _run_patch(monkeypatch, adapter_path)
+    source = adapter_path.read_text()
     bad_stream = """    async def stream_graph_data(self, batch_size: int = 1000):
         return await self.get_graph_data()
 

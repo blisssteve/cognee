@@ -288,6 +288,21 @@ class CognifyCompletionTests(unittest.IsolatedAsyncioTestCase):
                     await self.per_dataset(dataset)
                 self.assertEqual(self.runs, [])
 
+    async def test_explicit_empty_data_is_a_noop_without_dataset_sweep(self):
+        dataset = self.dataset(pending=3)
+        async with aclosing(
+            self.run_per_dataset(
+                dataset,
+                object(),
+                data=[],
+                pipeline_name=COGNIFY,
+                incremental_loading=True,
+            )
+        ) as run:
+            events = [event async for event in run]
+        self.assertEqual(events, [])
+        self.assertEqual(self.runs, [])
+
 
 if __name__ == "__main__":
     unittest.main()

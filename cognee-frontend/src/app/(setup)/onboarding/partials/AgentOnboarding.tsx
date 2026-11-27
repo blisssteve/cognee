@@ -39,7 +39,7 @@ function Action({ index, label, description, children }: { index: number; label:
 export function AgentOnboarding({ agent, serviceUrl, apiKey, cogniInstance, onRestart }: {
   agent: "claude-code" | "codex";
   serviceUrl: string | null;
-  apiKey: string | null;
+  apiKey: string;
   cogniInstance: ReturnType<typeof useCogniInstance>["cogniInstance"];
   onRestart: () => void;
 }) {

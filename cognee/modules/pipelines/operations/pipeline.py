@@ -259,10 +259,17 @@ async def run_pipeline_per_dataset(
     # the per-dataset lock (normal case) or directly (re-entrant case below).
     async def _run_body():
         implicit_dataset_run = data is None
+        if not implicit_dataset_run and isinstance(data, (list, tuple, set)) and not data:
+            logger.info(
+                "Explicit empty data selection for pipeline %s on dataset %s; skipping run.",
+                pipeline_name,
+                dataset.id,
+            )
+            return
         # Read under the dataset lock, so the run sees each selected row as it is now.
         body_data = (
             await get_selected_dataset_data(dataset.id, data)
-            if data
+            if not implicit_dataset_run
             else await get_dataset_data(dataset_id=dataset.id)
         )
 

@@ -169,12 +169,6 @@ def _create_vector_engine(
     if vector_db_provider in supported_databases:
         adapter = supported_databases[vector_db_provider]
 
-        # Community hybrid adapters (for example FalkorDB) may expect Redis-style
-        # connection kwargs even when invoked through the vector factory. Keep the
-        # generic url/api_key arguments for existing adapters, but also pass the
-        # graph_* aliases FalkorDBAdapter accepts so legacy falkor_vector_local
-        # dataset rows can authenticate during startup migrations.
-        #
         # Forward the connection details the wrapper already accepts so registered
         # community adapters can reach a store on a non-default host/port or one that
         # needs credentials. Adapters that don't need them accept **kwargs and ignore
@@ -184,10 +178,6 @@ def _create_vector_engine(
             api_key=vector_db_key,
             embedding_engine=embedding_engine,
             database_name=vector_db_name,
-            graph_database_url=vector_db_url,
-            graph_database_port=vector_db_port or None,
-            graph_database_username=vector_db_username or None,
-            graph_database_password=vector_db_password or vector_db_key or None,
             vector_db_host=vector_db_host,
             vector_db_port=vector_db_port,
             vector_db_username=vector_db_username,

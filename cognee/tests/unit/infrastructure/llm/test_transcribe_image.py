@@ -92,6 +92,37 @@ async def test_transcribe_image_uses_separate_vision_route():
     assert kwargs["model"] == "openai/vision-model"
     assert kwargs["api_base"] == "https://vision.example.test/v1"
     assert kwargs["api_key"] == "vision-key"
+    assert kwargs["max_retries"] == GenericAPIAdapter.MAX_RETRIES
+
+
+@pytest.mark.asyncio
+async def test_transcribe_image_falls_back_to_image_transcribe_model_before_chat_model():
+    """Without vision_model, transcribe_image uses image_transcribe_model before model."""
+    fake = AsyncMock(return_value=_fake_response())
+    adapter = GenericAPIAdapter(
+        api_key="text-key",
+        model="openai/chat-model",
+        image_transcribe_model="openai/image-transcribe-model",
+        max_completion_tokens=1024,
+        name="test",
+    )
+
+    with patch("litellm.acompletion", fake):
+        await adapter.transcribe_image(str(IMAGE))
+
+    kwargs = fake.call_args.kwargs
+    assert kwargs["model"] == "openai/image-transcribe-model"
+    assert kwargs["max_retries"] == GenericAPIAdapter.MAX_RETRIES
+
+
+@pytest.mark.asyncio
+async def test_transcribe_image_rejects_unknown_mime_type(tmp_path):
+    """Non-image / unknown extensions raise ValueError instead of guessing JPEG."""
+    bad_file = tmp_path / "payload.unknownext"
+    bad_file.write_bytes(b"not-an-image")
+
+    with pytest.raises(ValueError, match="Could not determine MIME type"):
+        await _adapter().transcribe_image(str(bad_file))
 
 
 @pytest.mark.asyncio

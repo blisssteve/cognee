@@ -88,12 +88,15 @@ async def test_graph_provenance_write_kwargs_unstamped_on_ledger_graph(monkeypat
 
     kwargs = await graph_provenance_write_kwargs(object(), dataset_id=uuid4(), data_id=uuid4())
 
-    assert kwargs == {}
+    assert kwargs == {"source_ref_key": None, "pipeline_run_id": None}
 
 
 @pytest.mark.asyncio
-async def test_graph_provenance_write_kwargs_omits_empty_values_without_source_ref():
-    assert await graph_provenance_write_kwargs(object(), dataset_id=None, data_id=None) == {}
+async def test_graph_provenance_write_kwargs_returns_none_keys_without_source_ref():
+    assert await graph_provenance_write_kwargs(object(), dataset_id=None, data_id=None) == {
+        "source_ref_key": None,
+        "pipeline_run_id": None,
+    }
 
 
 @pytest.mark.asyncio

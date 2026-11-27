@@ -682,3 +682,27 @@ async def test_embed_text_enforces_configured_batch_size(monkeypatch):
 
     assert [len(call) for call in calls] == [2, 2, 1]
     assert result == [[1.0] * 3, [2.0] * 3, [3.0] * 3, [4.0] * 3, [5.0] * 3]
+
+
+@pytest.mark.asyncio
+async def test_embed_text_batch_split_preserves_blank_zero_vectors(monkeypatch):
+    """Blank inputs split across local batch-cap chunks must still map to zero vectors."""
+    monkeypatch.setenv("MOCK_EMBEDDING", "false")
+    engine = LiteLLMEmbeddingEngine(dimensions=3, batch_size=2, encoding_format="float")
+
+    class _Resp:
+        def __init__(self, data):
+            self.data = data
+
+    async def fake_aembedding(**kwargs):
+        inputs = list(kwargs["input"])
+        assert len(inputs) <= 2
+        return _Resp([{"embedding": [9.0] * 3} for _ in inputs])
+
+    import cognee.infrastructure.databases.vector.embeddings.LiteLLMEmbeddingEngine as mod
+
+    monkeypatch.setattr(mod.litellm, "aembedding", fake_aembedding)
+
+    result = await engine.embed_text(["", "valid", "   ", "ok!"])
+
+    assert result == [[0.0] * 3, [9.0] * 3, [0.0] * 3, [9.0] * 3]

@@ -1,6 +1,7 @@
 import handleServerErrors from "@/utils/handleServerErrors";
-import getLocalApiUrl from "@/utils/getLocalApiUrl";
 import { HttpError, toHttpError } from "@/services/http/errors";
+
+import { getLocalApiUrl } from "@/modules/users/getLocalApiUrl";
 
 let apiKey: string | null = process.env.NEXT_PUBLIC_COGWIT_API_KEY || null;
 

@@ -9,7 +9,7 @@ import os
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import unquote, urlparse
 from uuid import UUID
 
@@ -74,7 +74,20 @@ def _should_retry_errored_items() -> bool:
     return os.getenv("COGNEE_RETRY_ERRORED_ITEMS", "false").lower() in ("true", "1", "yes")
 
 
+def _assign_pipeline_status_slot(
+    data_point: Any, pipeline_name: str, dataset_id: Any, status: Any
+) -> None:
+    """Assign a fresh outer and inner dict so SQLAlchemy MutableDict tracks nested updates."""
+    current = dict(data_point.pipeline_status or {})
+    pipeline_slots = dict(current.get(pipeline_name) or {})
+    pipeline_slots[str(dataset_id)] = status
+    current[pipeline_name] = pipeline_slots
+    data_point.pipeline_status = current
+
+
 async def _set_data_item_pipeline_status(data_id, dataset_id, pipeline_name, status):
+    if data_id is None:
+        return
     db_engine = get_relational_engine()
     async with db_engine.get_async_session() as session:
         data_point = (
@@ -83,8 +96,7 @@ async def _set_data_item_pipeline_status(data_id, dataset_id, pipeline_name, sta
         if not data_point:
             return
 
-        status_for_pipeline = data_point.pipeline_status.setdefault(pipeline_name, {})
-        status_for_pipeline[str(dataset_id)] = status
+        _assign_pipeline_status_slot(data_point, pipeline_name, dataset_id, status)
         await session.merge(data_point)
         await session.commit()
 
@@ -289,8 +301,12 @@ async def run_tasks_data_item_incremental(
         if missing_file_reason:
             # Persist the terminal errored marker in its own short session.
             async with db_engine.get_async_session() as session:
-                status_for_pipeline = data_point.pipeline_status.setdefault(pipeline_name, {})
-                status_for_pipeline[str(dataset.id)] = DataItemStatus.DATA_ITEM_PROCESSING_ERRORED
+                _assign_pipeline_status_slot(
+                    data_point,
+                    pipeline_name,
+                    dataset.id,
+                    DataItemStatus.DATA_ITEM_PROCESSING_ERRORED,
+                )
                 await session.merge(data_point)
                 await session.commit()
             logger.error(
@@ -347,8 +363,12 @@ async def run_tasks_data_item_incremental(
             else:
                 data_point = None
             if data_point is not None:
-                status_for_pipeline = data_point.pipeline_status.setdefault(pipeline_name, {})
-                status_for_pipeline[str(dataset.id)] = DataItemStatus.DATA_ITEM_PROCESSING_COMPLETED
+                _assign_pipeline_status_slot(
+                    data_point,
+                    pipeline_name,
+                    dataset.id,
+                    DataItemStatus.DATA_ITEM_PROCESSING_COMPLETED,
+                )
                 await session.merge(data_point)
                 await session.commit()
 
@@ -363,12 +383,18 @@ async def run_tasks_data_item_incremental(
         }
 
     except Exception as error:
-        await _set_data_item_pipeline_status(
-            data_id,
-            dataset.id,
-            pipeline_name,
-            DataItemStatus.DATA_ITEM_PROCESSING_ERRORED,
-        )
+        try:
+            await _set_data_item_pipeline_status(
+                data_id,
+                dataset.id,
+                pipeline_name,
+                DataItemStatus.DATA_ITEM_PROCESSING_ERRORED,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to persist errored pipeline_status for data item %s",
+                data_id,
+            )
         # Temporarily swallow error and try to process rest of documents first, then re-raise error at end of data ingestion pipeline
         logger.error(
             f"Exception caught while processing data: {error}.\n Data processing failed for data item: {data_item}."

@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { Flex, Text, Title, TextInput, PasswordInput, Button } from "@mantine/core";
-import getLocalApiUrl from "@/utils/getLocalApiUrl";
+
+import { getLocalApiUrl } from "@/modules/users/getLocalApiUrl";
 
 const INPUT_CLASSNAMES = {
   input: "!h-[44px] !bg-white/[0.06] !border-white/15 !rounded-xl !text-[#EDECEA] placeholder:!text-white/35 focus:!border-[#BC9BFF] !transition-colors",
