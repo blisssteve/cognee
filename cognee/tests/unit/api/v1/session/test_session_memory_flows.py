@@ -104,7 +104,7 @@ async def test_remember_passes_session_ids_to_improve():
 async def test_remember_remote_dispatch_uses_official_minimal_kwargs(
     monkeypatch,
 ):
-    """Remote remember forwards the official upstream kwargs only."""
+    """Remote remember forwards v1.6.11 singular session_id + self_improvement and rejects session_ids."""
     from cognee.api.v1.remember.remember import remember
     from cognee.api.v1.serve import state
 
@@ -119,13 +119,23 @@ async def test_remember_remote_dispatch_uses_official_minimal_kwargs(
 
     monkeypatch.setattr(state, "get_remote_client", lambda: FakeRemote())
 
+    with pytest.raises(
+        ValueError,
+        match="session_ids is not supported while connected to a remote Cognee instance",
+    ):
+        await remember(
+            "remote data",
+            dataset_name="remote-dataset",
+            session_ids=["session-a", "session-b"],
+        )
+    assert captured == {}
+
     result = await remember(
         "remote data",
         dataset_name="remote-dataset",
         session_id="current-session",
         run_in_background=True,
         self_improvement=False,
-        session_ids=["session-a", "session-b"],
     )
 
     assert result == {"status": "completed"}
@@ -133,11 +143,12 @@ async def test_remember_remote_dispatch_uses_official_minimal_kwargs(
     assert captured["dataset_name"] == "remote-dataset"
     assert captured["session_id"] == "current-session"
     assert captured["run_in_background"] is True
-    assert "self_improvement" not in captured
+    assert captured["self_improvement"] is False
     assert "session_ids" not in captured
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("stub_session_dataset")
 async def test_remember_dataset_id_only_passes_dataset_id_to_session_improve():
     """Official session remember improves only the current session by dataset UUID."""
     improve_calls = []
@@ -147,7 +158,7 @@ async def test_remember_dataset_id_only_passes_dataset_id_to_session_improve():
         improve_calls.append(kwargs)
 
     mock_user = MagicMock()
-    mock_user.id = "u1"
+    mock_user.id = uuid4()
 
     mock_sm = MagicMock()
     mock_sm.is_available = True

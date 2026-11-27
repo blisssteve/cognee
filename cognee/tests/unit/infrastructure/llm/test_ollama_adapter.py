@@ -249,3 +249,109 @@ async def test_transcribe_image_uses_standard_image_transcribe_model_by_default(
     assert kwargs["model"] == "llava:7b"
     assert result == "image description via standard client"
     mock_acompletion.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_acreate_structured_output_forwards_max_completion_tokens_without_duplicate_kwarg():
+    adapter = OllamaAPIAdapter(
+        endpoint="http://localhost:11434/v1",
+        api_key="ollama",
+        model="llama3",
+        name="ollama",
+        max_completion_tokens=128,
+        llm_args={"max_completion_tokens": 256},
+    )
+
+    captured_structured = {}
+    captured_plain = {}
+    sentinel = _Resp(value="ok")
+
+    async def strict_structured_create(*, model, messages, max_completion_tokens=None, **rest):
+        captured_structured["max_completion_tokens"] = max_completion_tokens
+        captured_structured.update(rest)
+        return sentinel
+
+    async def strict_plain_create(*, model, messages, max_completion_tokens=None, **rest):
+        captured_plain["max_completion_tokens"] = max_completion_tokens
+        msg = Mock()
+        msg.content = "plain text"
+        resp = Mock()
+        resp.choices = [Mock(message=msg)]
+        return resp
+
+    adapter.aclient = Mock()
+    adapter.aclient.chat.completions.create = strict_structured_create
+    adapter.client = Mock()
+    adapter.client.chat.completions.create = strict_plain_create
+
+    with patch(f"{_MODULE}.llm_rate_limiter_context_manager", _null_rate_limiter):
+        structured_res = await adapter.acreate_structured_output(
+            "hello", "system prompt", _Resp, max_completion_tokens=512
+        )
+        plain_res = await adapter.acreate_structured_output(
+            "hello", "system prompt", str, max_completion_tokens=512
+        )
+
+    assert structured_res is sentinel
+    assert captured_structured["max_completion_tokens"] == 512
+    assert plain_res == "plain text"
+    assert captured_plain["max_completion_tokens"] == 512
+
+
+@pytest.mark.asyncio
+async def test_acreate_structured_output_str_coerces_none_content_to_empty_string():
+    adapter = OllamaAPIAdapter(
+        endpoint="http://localhost:11434/v1",
+        api_key="ollama",
+        model="llama3",
+        name="ollama",
+        max_completion_tokens=128,
+    )
+
+    sentinel = Mock()
+    sentinel.choices = [Mock()]
+    sentinel.choices[0].message = Mock()
+    sentinel.choices[0].message.content = None
+    adapter.client = Mock()
+    adapter.client.chat.completions.create = AsyncMock(return_value=sentinel)
+
+    with patch(f"{_MODULE}.llm_rate_limiter_context_manager", _null_rate_limiter):
+        result = await adapter.acreate_structured_output("hello", "system prompt", str)
+
+    assert result == ""
+
+
+@pytest.mark.asyncio
+async def test_transcribe_image_guards_colliding_kwargs():
+    adapter = OllamaAPIAdapter(
+        endpoint="http://localhost:11434/v1",
+        api_key="ollama",
+        model="llama3",
+        name="ollama",
+        max_completion_tokens=128,
+        vision_model="custom-vision-model",
+        vision_endpoint="https://vision.example.com",
+        vision_api_key="secret-vision-key",
+    )
+
+    fake_response = Mock()
+    fake_response.choices = [Mock()]
+    fake_response.choices[0].message = Mock()
+    fake_response.choices[0].message.content = "guarded vision output"
+    mock_acompletion = AsyncMock(return_value=fake_response)
+
+    with (
+        patch(f"{_MODULE}.open_data_file", _mock_open_data_file),
+        patch(f"{_MODULE}.llm_rate_limiter_context_manager", _null_rate_limiter),
+        patch(f"{_MODULE}.litellm.acompletion", mock_acompletion),
+    ):
+        result = await adapter.transcribe_image(
+            "test.jpg",
+            max_completion_tokens=512,
+            drop_params=False,
+        )
+
+    assert result == "guarded vision output"
+    _, kwargs = mock_acompletion.call_args
+    assert kwargs["max_completion_tokens"] == 512
+    assert kwargs["drop_params"] is False

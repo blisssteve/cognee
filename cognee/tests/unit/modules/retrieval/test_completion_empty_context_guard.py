@@ -41,6 +41,7 @@ from cognee.modules.retrieval.hybrid.context import format_hybrid_context
 from cognee.modules.retrieval.hybrid.results import empty_hybrid_result
 from cognee.modules.retrieval.utils.completion import (
     EMPTY_CONTEXT_COMPLETION,
+    SessionPrompt,
     generate_answer,
     generate_completion,
 )
@@ -219,17 +220,17 @@ class TestHistoryGroundedCompletions:
                 context="   ",
                 user_prompt_path="user_prompt.txt",
                 system_prompt_path="system_prompt.txt",
-                conversation_history=history,
+                session=SessionPrompt(history=history),
             )
 
         assert result == mock_llm_response
         mock_llm.assert_awaited_once()
         # The grounding turns must actually be in the prompt the LLM received.
         assert mock_llm.await_args is not None
-        sent_system_prompt = mock_llm.await_args.kwargs["system_prompt"]
-        assert sent_system_prompt.startswith(history)
-        assert sent_system_prompt.startswith("Previous conversation:")
-        assert "QUESTION: What is Cognee?" in sent_system_prompt
+        sent_text_input = mock_llm.await_args.kwargs["text_input"]
+        assert sent_text_input.startswith(history)
+        assert sent_text_input.startswith("Previous conversation:")
+        assert "QUESTION: What is Cognee?" in sent_text_input
 
     @pytest.mark.asyncio
     async def test_meaningful_history_reaches_llm_with_whitespace_context(self):
@@ -257,8 +258,10 @@ class TestHistoryGroundedCompletions:
                 context=context,
                 user_prompt_path="user_prompt.txt",
                 system_prompt_path="system_prompt.txt",
-                conversation_history=make_session_history(
-                    turns=(("Summarize the report", "The report covers three risks."),)
+                session=SessionPrompt(
+                    history=make_session_history(
+                        turns=(("Summarize the report", "The report covers three risks."),)
+                    )
                 ),
             )
 
@@ -267,23 +270,29 @@ class TestHistoryGroundedCompletions:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "history",
+        "session",
         [
-            pytest.param(PREFERENCE_HISTORY, id="preference-block"),
-            pytest.param(SESSION_GUIDANCE_HISTORY, id="session-guidance-block"),
-            pytest.param(WRAPPER_ONLY_HISTORY, id="blank-wrapper"),
-            pytest.param("   \n\t\n", id="whitespace-only"),
+            pytest.param(SessionPrompt(guidance=PREFERENCE_HISTORY), id="preference-block"),
+            pytest.param(
+                SessionPrompt(guidance=SESSION_GUIDANCE_HISTORY), id="session-guidance-block"
+            ),
+            pytest.param(SessionPrompt(history=PREFERENCE_HISTORY), id="preference-in-history"),
+            pytest.param(
+                SessionPrompt(history=SESSION_GUIDANCE_HISTORY), id="session-guidance-in-history"
+            ),
+            pytest.param(SessionPrompt(history=WRAPPER_ONLY_HISTORY), id="blank-wrapper"),
+            pytest.param(SessionPrompt(history="   \n\t\n"), id="whitespace-only"),
             pytest.param(None, id="none"),
-            pytest.param("", id="empty-string"),
+            pytest.param(SessionPrompt(), id="empty-string"),
         ],
     )
-    async def test_guidance_only_history_does_not_defeat_guard(self, history):
+    async def test_guidance_only_history_does_not_defeat_guard(self, session):
         """Preferences, session guidance, blank wrappers and whitespace are not evidence.
 
         The sessionless retrievers pass ``load_preference_text()`` and the session
-        paths pass the active-context guidance block through the very same
-        ``conversation_history`` parameter. Letting those lift the guard would
-        restore the original fabrication defect.
+        paths pass the active-context guidance block through ``SessionPrompt``
+        (and even if placed into ``history`` directly, non-QA blocks are ignored).
+        Letting those lift the guard would restore the original fabrication defect.
         """
         with patch(
             "cognee.modules.retrieval.utils.completion.LLMGateway.acreate_structured_output",
@@ -294,7 +303,7 @@ class TestHistoryGroundedCompletions:
                 context="",
                 user_prompt_path="user_prompt.txt",
                 system_prompt_path="system_prompt.txt",
-                conversation_history=history,
+                session=session,
             )
 
         assert result == EMPTY_CONTEXT_COMPLETION
@@ -302,8 +311,8 @@ class TestHistoryGroundedCompletions:
 
     @pytest.mark.asyncio
     async def test_guidance_block_plus_history_grounds_answer(self):
-        """compose_session_prompt layers guidance ahead of history; the turns still count."""
-        layered = SESSION_GUIDANCE_HISTORY + "\n\n" + make_session_history()
+        """SessionPrompt carrying both guidance and QA history still grounds the answer."""
+        history = make_session_history()
 
         with (
             patch(
@@ -325,11 +334,18 @@ class TestHistoryGroundedCompletions:
                 context="",
                 user_prompt_path="user_prompt.txt",
                 system_prompt_path="system_prompt.txt",
-                conversation_history=layered,
+                session=SessionPrompt(
+                    history=history,
+                    guidance=SESSION_GUIDANCE_HISTORY,
+                ),
             )
 
         assert result == "Grounded follow-up answer"
         mock_llm.assert_awaited_once()
+        assert mock_llm.await_args is not None
+        sent_text_input = mock_llm.await_args.kwargs["text_input"]
+        assert sent_text_input.startswith(history)
+        assert sent_text_input.endswith(SESSION_GUIDANCE_HISTORY)
 
     @pytest.mark.asyncio
     async def test_blank_turn_lines_are_not_evidence(self):
@@ -345,7 +361,7 @@ class TestHistoryGroundedCompletions:
                 context="",
                 user_prompt_path="user_prompt.txt",
                 system_prompt_path="system_prompt.txt",
-                conversation_history=blank_turns,
+                session=SessionPrompt(history=blank_turns),
             )
 
         assert result == EMPTY_CONTEXT_COMPLETION
@@ -380,7 +396,7 @@ class TestHistoryGroundedCompletions:
                 context="",
                 user_prompt_path="user_prompt.txt",
                 system_prompt_path="system_prompt.txt",
-                conversation_history=PREFERENCE_HISTORY,
+                session=SessionPrompt(guidance=PREFERENCE_HISTORY),
                 response_model=Plan,
             )
 
@@ -510,7 +526,7 @@ class TestStreamingFinalContract:
                 context="",
                 user_prompt_path="user_prompt.txt",
                 system_prompt_path="system_prompt.txt",
-                conversation_history=make_session_history(),
+                session=SessionPrompt(history=make_session_history()),
             )
 
         assert result == "Grounded streamed answer"

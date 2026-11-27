@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 ADAPTER_MODULE = "cognee_community_hybrid_adapter_falkor.falkor_adapter"
 PROJECT_ROOT = next(
     parent
@@ -131,3 +130,65 @@ def test_patch_self_heals_unbounded_stream_graph_data(tmp_path, monkeypatch):
     # The old source-range edge predicate (whole-edge-table rescan) must not
     # survive anywhere in the patched method body.
     assert "ID(n) > $low AND ID(n) <= $high" not in patched
+
+
+def test_fresh_subprocess_direct_handler_import_registers_falkor_handlers(tmp_path):
+    """Importing supported_dataset_database_handlers directly in a fresh Python
+    process must register falkor_graph_local and falkor_vector_local without
+    hitting a circular-import TypeError on use_dataset_database_handler."""
+    import importlib.util
+    import json
+    import os
+    import subprocess
+    import sys
+
+    wheel_dir = tmp_path / "wheel"
+    with zipfile.ZipFile(PINNED_WHEEL) as zf:
+        zf.extractall(wheel_dir)
+
+    if importlib.util.find_spec("falkordb") is None:
+        falkordb_pkg = wheel_dir / "falkordb"
+        (falkordb_pkg / "asyncio").mkdir(parents=True)
+        (falkordb_pkg / "__init__.py").write_text(
+            "class FalkorDB:\n    pass\nclass Graph:\n    pass\n"
+        )
+        (falkordb_pkg / "asyncio" / "__init__.py").write_text(
+            "class FalkorDB:\n    pass\n"
+        )
+
+    empty_env = tmp_path / "empty.env"
+    empty_env.write_text("")
+
+    probe_code = (
+        "import json; "
+        "from cognee.infrastructure.databases.dataset_database_handler.supported_dataset_database_handlers "
+        "import supported_dataset_database_handlers; "
+        "print('FALKOR_HANDLERS:' + json.dumps({"
+        "'graph': supported_dataset_database_handlers['falkor_graph_local']['handler_provider'], "
+        "'vector': supported_dataset_database_handlers['falkor_vector_local']['handler_provider']"
+        "}))"
+    )
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path / "home"),
+        "TMPDIR": str(tmp_path),
+        "COGNEE_ENV_FILE": str(empty_env),
+        "SYSTEM_ROOT_DIRECTORY": str(tmp_path / "sys"),
+        "DATA_ROOT_DIRECTORY": str(tmp_path / "data"),
+        "PYTHONPATH": f"{wheel_dir}{os.pathsep}{PROJECT_ROOT}",
+        "LITELLM_MODE": "PRODUCTION",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    marker = next(
+        line for line in proc.stdout.splitlines() if line.startswith("FALKOR_HANDLERS:")
+    )
+    payload = json.loads(marker.removeprefix("FALKOR_HANDLERS:"))
+    assert payload == {"graph": "falkor", "vector": "falkor"}

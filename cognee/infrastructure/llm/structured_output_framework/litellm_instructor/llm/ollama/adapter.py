@@ -123,10 +123,10 @@ class OllamaAPIAdapter(LLMInterface):
             mode=instructor.Mode(self.instructor_mode),
         )
 
-    @observe
+    @observe(as_type="generation")
     @retry(
         stop=llm_retry_stop_condition,
-        wait=wait_exponential_jitter(2, 128),
+        wait=wait_exponential_jitter(8, 128),
         retry=llm_retry_condition,
         before_sleep=before_sleep_log(logger, logging.WARNING),
         reraise=True,
@@ -171,10 +171,9 @@ class OllamaAPIAdapter(LLMInterface):
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": text_input},
                     ],
-                    max_completion_tokens=self.max_completion_tokens,
                     **merged_kwargs,
                 )
-                return response.choices[0].message.content
+            return response.choices[0].message.content or ""
 
         try:
             async with llm_rate_limiter_context_manager():
@@ -187,10 +186,9 @@ class OllamaAPIAdapter(LLMInterface):
                         },
                         {
                             "role": "user",
-                            "content": text_input,
+                            "content": f"{text_input}",
                         },
                     ],
-                    max_completion_tokens=self.max_completion_tokens,
                     max_retries=2,
                     response_model=response_model,
                     **merged_kwargs,
@@ -296,24 +294,33 @@ class OllamaAPIAdapter(LLMInterface):
             }
         ]
 
+        call_kwargs = dict(kwargs)
+        kwarg_max_tokens = call_kwargs.pop("max_completion_tokens", None)
+        effective_max_tokens = max_completion_tokens or kwarg_max_tokens or 300
+        for reserved_key in ("model", "messages"):
+            call_kwargs.pop(reserved_key, None)
+
         if self.has_dedicated_vision:
+            for reserved_key in ("api_key", "api_base", "reasoning_effort"):
+                call_kwargs.pop(reserved_key, None)
+            drop_params = call_kwargs.pop("drop_params", True)
             async with llm_rate_limiter_context_manager():
                 response = await litellm.acompletion(
                     model=self.vision_model,
                     messages=messages,
                     api_key=self.vision_api_key,
                     api_base=self.vision_endpoint,
-                    max_completion_tokens=max_completion_tokens or 300,
+                    max_completion_tokens=effective_max_tokens,
                     reasoning_effort=reasoning_effort,
-                    drop_params=True,
-                    **kwargs,
+                    drop_params=drop_params,
+                    **call_kwargs,
                 )
         else:
             response = await self.client.chat.completions.create(
                 model=self.image_transcribe_model,
                 messages=messages,
-                max_completion_tokens=max_completion_tokens or 300,
-                **kwargs,
+                max_completion_tokens=effective_max_tokens,
+                **call_kwargs,
             )
 
         # Ensure response is valid before accessing .choices[0].message.content

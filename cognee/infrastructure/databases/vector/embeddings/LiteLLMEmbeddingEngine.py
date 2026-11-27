@@ -348,7 +348,6 @@ class LiteLLMEmbeddingEngine(EmbeddingEngine):
                     if self.input_type:
                         embedding_kwargs["input_type"] = self.input_type
 
-                    # Ensure each attempt does not hang indefinitely
                     # Ensure each attempt does not hang indefinitely. The
                     # deadline is TOTAL per attempt and starts before any
                     # network I/O, so under large loads a request can spend

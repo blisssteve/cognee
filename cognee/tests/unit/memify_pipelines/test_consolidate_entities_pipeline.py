@@ -141,6 +141,7 @@ async def test_detect_name_match_groups_punctuation_variants():
     assert separate["clusters"] == []
 
 
+@pytest.mark.asyncio
 async def test_detect_exact_only_skips_embeddings_and_clusters_by_name():
     """exact_only must produce the same name-equality clusters without any
     embedding call — the fix for the 79,924-name OOM on the canonical graph."""
@@ -283,7 +284,6 @@ async def test_detect_reuse_cached_embeddings_empty_cache_embeds_all():
     assert result["clusters"] == []  # orthogonal vectors below threshold
 
 
-@pytest.mark.asyncio
 @pytest.mark.asyncio
 async def test_detect_allow_cross_type_controls_cross_type_merge():
     # Two cosine-similar names that belong to DIFFERENT EntityTypes.

@@ -120,6 +120,29 @@ def test_custom_adapter_receives_separate_vision_configuration(monkeypatch):
     assert client.vision_api_key == "vision-secret"
 
 
+def test_ollama_adapter_receives_separate_vision_configuration():
+    config = _llm_config(
+        llm_provider="ollama",
+        llm_model="ollama/llama3.1:8b",
+        llm_endpoint="http://localhost:11434/v1",
+        llm_instructor_mode="json_mode",
+    )
+    token = llm_config_ctx.set(config)
+    _get_llm_client_cached.cache_clear()
+
+    try:
+        client = get_llm_client()
+    finally:
+        llm_config_ctx.reset(token)
+        _get_llm_client_cached.cache_clear()
+
+    assert isinstance(client, OllamaAPIAdapter)
+    assert client.has_dedicated_vision is True
+    assert client.vision_model == "openai/gpt-5.6-luna"
+    assert client.vision_endpoint == "https://openrouter.ai/api/v1"
+    assert client.vision_api_key == "vision-secret"
+
+
 def test_llm_args_cache_representation_is_stable_and_rebuildable():
     llm_args = {
         "z": [3, {"nested": True}],

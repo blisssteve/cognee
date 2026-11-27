@@ -1435,11 +1435,6 @@ class PGVectorAdapter(SQLAlchemyAdapter, VectorDBInterface):
                         vectors[str(row.id)] = vector
         return vectors
 
-    @retry(
-        retry=retry_if_exception_type((DeadlockDetectedError, DBAPIError)),
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=2, min=1, max=6),
-    )
     async def score_by_ids(
         self, collection_name: str, data_point_ids: list[str], query_vector: list[float]
     ) -> list[ScoredResult]:

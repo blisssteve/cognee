@@ -6,7 +6,7 @@ import pytest
 from cognee.modules.improve.config import ImproveConfig
 from cognee.modules.improve.inputs import ImproveRunInputs
 from cognee.modules.migration import export as export_module
-from cognee.modules.migration.export import _stream_graph_to_cogx, _write_cogx
+from cognee.modules.migration.export import ExportFacts, _stream_graph_to_cogx, _write_cogx
 
 
 class Graph:
@@ -53,18 +53,19 @@ async def test_split_topology_matches_complete_export_and_roundtrip(tmp_path):
         COGXConfidence,
         COGXEntity,
         COGXEvidence,
-        header_to_properties,
+        omp_header_of,
     )
 
-    explicit = header_to_properties(
-        COGXEntity(
-            external_id="a",
-            name="Alice",
-            evidence=[COGXEvidence(role="stated", ref="explicit")],
-            confidence=COGXConfidence(outcome="confirmed", verified_by="human"),
+    nodes[2][1]["omp_header"] = json.dumps(
+        omp_header_of(
+            COGXEntity(
+                external_id="a",
+                name="Alice",
+                evidence=[COGXEvidence(role="stated", ref="explicit")],
+                confidence=COGXConfidence(outcome="confirmed", verified_by="human"),
+            )
         )
     )
-    nodes[2][1].update(explicit)
     ids = {
         name: f"{i:08d}-0000-4000-8000-000000000000"
         for i, name in enumerate(("c1", "c2", "a", "b"), 1)
@@ -72,7 +73,7 @@ async def test_split_topology_matches_complete_export_and_roundtrip(tmp_path):
     nodes = [(ids[node_id], props) for node_id, props in nodes]
     edges = [(ids[src], ids[dst], relation, props) for src, dst, relation, props in edges]
     expected = tmp_path / "expected"
-    _write_cogx(nodes, edges, expected, "test")
+    _write_cogx(nodes, edges, expected, "test", ExportFacts(edge_support={}, actors={}))
     graph = Graph(
         [
             (nodes[:2], []),
