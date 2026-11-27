@@ -10,6 +10,7 @@ from cognee.modules.retrieval.utils.conflict_context import (
     public_chunk_payload,
     render_chunk_context,
 )
+from cognee.modules.retrieval.utils.document_sources import resolve_legacy_chunk_documents
 from cognee.modules.retrieval.utils.scoped_chunk_search import search_scoped_chunks
 from cognee.shared.logging_utils import get_logger
 
@@ -161,5 +162,6 @@ class ChunksRetriever(BaseRetriever):
             raise NoDataError("No data found in the system, please add data first.") from error
 
         logger.info(f"Found {len(found_chunks)} chunks from vector search")
+        await resolve_legacy_chunk_documents(found_chunks)
         await attach_chunk_conflicts(found_chunks, graph_engine=unified.graph)
         return found_chunks

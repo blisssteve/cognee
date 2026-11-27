@@ -10,13 +10,14 @@ whoever prints them escapes them for its own format.
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import String, and_, func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from cognee.context_global_variables import current_dataset_id
 from cognee.infrastructure.databases.relational import get_relational_engine
 from cognee.modules.data.models import Data
-from cognee.modules.retrieval.utils.results import payload
+from cognee.modules.graph.models import Edge
+from cognee.modules.retrieval.utils.results import payload, result_id
 from cognee.shared.logging_utils import get_logger
 from cognee.shared.utils import as_uuid
 
@@ -27,6 +28,84 @@ URL_KEY = "document_url"
 PARENT_KEY = "document_parent"
 
 
+def _unwrap_chunk(chunk: object) -> object:
+    """Unwrap ``(payload, score)`` pairs returned by lexical chunk retrievers."""
+    return chunk[0] if isinstance(chunk, tuple) and chunk else chunk
+
+
+async def resolve_legacy_chunk_documents(chunks: list) -> None:
+    """Populate missing ``document_id`` on legacy chunks from unambiguous ``is_part_of`` edges.
+
+    Scoped strictly to ``current_dataset_id``: only chunks with exactly one ``is_part_of``
+    destination in the active dataset whose ``Data`` row belongs to that same dataset
+    receive ``document_id`` (and ``document_name`` when unset). Chunks that already carry
+    ``document_id``, orphans, ambiguous multi-parent chunks, cross-dataset targets, and
+    database read errors leave payloads untouched.
+    """
+    if not chunks:
+        return
+    dataset_id = as_uuid(current_dataset_id.get())
+    if dataset_id is None:
+        return
+
+    missing_by_chunk_id: dict[UUID, list[dict]] = {}
+    for raw_chunk in chunks:
+        chunk = _unwrap_chunk(raw_chunk)
+        if not isinstance(chunk, dict) and not isinstance(getattr(chunk, "payload", None), dict):
+            continue
+        chunk_payload = payload(chunk)
+        if chunk_payload.get("document_id") is not None:
+            continue
+        chunk_uuid = as_uuid(chunk_payload.get("id") or result_id(chunk))
+        if chunk_uuid is not None:
+            missing_by_chunk_id.setdefault(chunk_uuid, []).append(chunk_payload)
+
+    if not missing_by_chunk_id:
+        return
+
+    statement = (
+        select(
+            Edge.source_node_id,
+            func.count(func.distinct(Edge.destination_node_id)),
+            func.count(func.distinct(Data.id)),
+            func.min(func.cast(Data.id, String)),
+            func.min(Data.name),
+        )
+        .select_from(Edge)
+        .outerjoin(
+            Data,
+            and_(
+                Data.id == Edge.destination_node_id,
+                Data.dataset_id == Edge.dataset_id,
+            ),
+        )
+        .where(
+            Edge.dataset_id == dataset_id,
+            Edge.relationship_name == "is_part_of",
+            Edge.source_node_id.in_(missing_by_chunk_id),
+        )
+        .group_by(Edge.source_node_id)
+    )
+
+    try:
+        async with get_relational_engine().get_async_session() as session:
+            rows = (await session.execute(statement)).all()
+    except SQLAlchemyError as error:
+        logger.warning("Unable to resolve legacy chunk document ids: %s", error)
+        return
+
+    for source_node_id, dest_count, data_count, raw_data_id, data_name in rows:
+        source_uuid = as_uuid(source_node_id)
+        data_uuid = as_uuid(raw_data_id)
+        if dest_count != 1 or data_count != 1 or source_uuid is None or data_uuid is None:
+            continue
+        data_id_str = str(data_uuid)
+        for chunk_payload in missing_by_chunk_id.get(source_uuid, ()):
+            chunk_payload["document_id"] = data_id_str
+            if not chunk_payload.get("document_name") and isinstance(data_name, str) and data_name:
+                chunk_payload["document_name"] = data_name
+
+
 async def name_chunk_documents(chunks: list) -> None:
     """Copy each connector chunk's document title and link into its payload, in one read.
 
@@ -34,9 +113,11 @@ async def name_chunk_documents(chunks: list) -> None:
     chunk of any other dataset keeps no title. Values that are not text are left out, and a
     chunk whose ``document_id`` is not a data id (a custom chunker's string) is left as is.
     """
+    await resolve_legacy_chunk_documents(chunks)
+
     payloads_by_id: dict[UUID, list[dict]] = {}
-    for chunk in chunks:
-        chunk_payload = payload(chunk)
+    for raw_chunk in chunks:
+        chunk_payload = payload(_unwrap_chunk(raw_chunk))
         data_id = as_uuid(chunk_payload.get("document_id"))
         if data_id is not None:
             payloads_by_id.setdefault(data_id, []).append(chunk_payload)

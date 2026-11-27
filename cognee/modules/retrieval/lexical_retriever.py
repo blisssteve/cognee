@@ -12,6 +12,7 @@ from cognee.modules.retrieval.utils.conflict_context import (
     public_chunk_payload,
     render_chunk_context,
 )
+from cognee.modules.retrieval.utils.document_sources import resolve_legacy_chunk_documents
 from cognee.shared.logging_utils import get_logger
 
 logger = get_logger("LexicalRetriever")
@@ -141,6 +142,7 @@ class LexicalRetriever(BaseRetriever):
         # Copy: these payload dicts are this retriever's cache, shared across
         # queries, and conflict annotation writes into the hits it is handed.
         scored_hits = [(dict(self.payloads[chunk_id]), score) for chunk_id, score in top_results]
+        await resolve_legacy_chunk_documents(scored_hits)
         await attach_chunk_conflicts(scored_hits)
         if self.with_scores:
             return scored_hits
