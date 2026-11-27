@@ -17,6 +17,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.http import HostOriginGuardMiddleware
 from fastmcp.server.transforms.search import BM25SearchTransform
 from fastmcp.server.transforms.search.base import BaseSearchTransform
+from fastmcp.tools import ToolResult
 from mcp import types
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
@@ -52,6 +53,7 @@ try:
         RecallState,
         format_recall_results,
         parse_csv_list,
+        project_recall_chunk_hits,
         recall_items,
         recall_marker_state,
         validate_top_k,
@@ -61,6 +63,7 @@ except ImportError:
         RecallState,
         format_recall_results,
         parse_csv_list,
+        project_recall_chunk_hits,
         recall_items,
         recall_marker_state,
         validate_top_k,
@@ -595,7 +598,8 @@ def _sanitize_recall_error(exc: Exception) -> str:
     return f"Recall failed: unexpected {exc.__class__.__name__} in memory backend"
 
 
-@registry.tool(tags={DEFAULT_TAG, MEMORY_TAG})
+# A tool-wide outputSchema would also require structured output on non-opted-in calls.
+@registry.tool(tags={DEFAULT_TAG, MEMORY_TAG}, output_schema=None)
 async def recall(
     query: str,
     search_type: str | None = None,
@@ -606,7 +610,7 @@ async def recall(
     scope: str | None = None,
     code_query: dict | None = None,
     include_references: bool = False,
-) -> list:
+) -> list[types.TextContent] | ToolResult:
     """Search memory with auto-routing and session awareness.
 
     When session_id is provided without datasets or search_type,
@@ -668,7 +672,9 @@ async def recall(
         no chunk index yet). To find one fact, prefer CHUNKS. Session hits
         are not stored data and get no refs. With backend
         access control off, ids are only shown when recall is scoped to a
-        single dataset.
+        single dataset. Explicit CHUNKS requests with this flag also return
+        `structuredContent` with schema `cognee.recall.chunks.v1`: ordered hits
+        with verbatim text and a per-hit data/dataset reference or null.
 
     Returns a one-line memory-hit or empty-state summary followed by the original
     result text. Status markers do not count as hits. Empty-state checks are
@@ -718,7 +724,7 @@ async def recall(
                 except Exception:
                     logger.debug("Recall empty-state diagnostics unavailable", exc_info=True)
                     empty_state = RecallState("none")
-            return [
+            content = [
                 types.TextContent(
                     type="text",
                     text=format_recall_results(
@@ -738,6 +744,11 @@ async def recall(
                     },
                 )
             ]
+            if include_references and (search_type or "").upper() == "CHUNKS":
+                return ToolResult(
+                    content=content, structured_content=project_recall_chunk_hits(items)
+                )
+            return content
         except Exception as e:  # noqa: BLE001
             # Raising ToolError makes FastMCP emit a proper error envelope
             # (CallToolResult with isError=true). Returning TextContent here —

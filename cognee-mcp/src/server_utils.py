@@ -6,8 +6,10 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 MAX_TOP_K = 100
+RECALL_CHUNKS_SCHEMA = "cognee.recall.chunks.v1"
 COMPLETION_SEARCH_TYPES = {
     "GRAPH_COMPLETION",
     "GRAPH_COMPLETION_COT",
@@ -296,6 +298,42 @@ def recall_items(results: Any) -> list[Any]:
         and item != []
         and _get_field(item, "_source", "source") != "system"
     ]
+
+
+def _uuid_field(value: Any) -> str | None:
+    """Return a canonical lowercase hyphenated UUID string, or None."""
+    if not isinstance(value, str) or len(value) != 36:
+        return None
+    try:
+        canonical = str(UUID(value))
+    except ValueError:
+        return None
+    return canonical if canonical == value.lower() else None
+
+
+def project_recall_chunk_hits(items: list[Any]) -> dict[str, Any]:
+    """Project authorized normalized graph chunk hits for structured CHUNKS recall.
+
+    Emits ``{"schema": "cognee.recall.chunks.v1", "hits": [...]}`` where each
+    authorized ``source="graph"`` + ``kind="chunk"`` entry with non-blank text
+    preserves ``text`` verbatim and carries its direct ``(metadata.data_id,
+    dataset_id)`` reference from that same entry, or ``None`` when missing or
+    not canonical UUID strings.
+    """
+    hits: list[dict[str, Any]] = []
+    for item in items:
+        item = _model_dump(item)
+        if _get_field(item, "_source", "source") != "graph" or _get_field(item, "kind") != "chunk":
+            continue
+        text = _get_field(item, "text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        metadata = _model_dump(_get_field(item, "metadata"))
+        dataset_id = _uuid_field(_get_field(item, "dataset_id"))
+        data_id = _uuid_field(metadata.get("data_id")) if isinstance(metadata, dict) else None
+        ref = {"data_id": data_id, "dataset_id": dataset_id} if data_id and dataset_id else None
+        hits.append({"text": text, "ref": ref})
+    return {"schema": RECALL_CHUNKS_SCHEMA, "hits": hits}
 
 
 def recall_marker_state(results: Any) -> RecallState | None:
