@@ -7,8 +7,7 @@ Heavy Cognee imports happen lazily inside the function to avoid import cycles
 Two execution shapes:
 
 - **streaming** (preserve mode + replayable source): records are passed over
-  three times — data items chunk-stored directly through the ingestion task,
-  then a single pipeline
+  three times — data items chunk-stored via ``add()``, then a single pipeline
   task streams the graph in two passes (nodes, then facts) with bounded
   memory (see :func:`stream_graph_from_source`).
 - **buffered** (re-derive/hybrid, or non-replayable sources): records are
@@ -38,10 +37,8 @@ if TYPE_CHECKING:
 logger = get_logger("migration.import")
 
 # Data items are stored in chunks of this size in the streaming path so raw
-# content never fully materializes in memory. Direct ingestion handles each
-# chunk in one relational transaction instead of fanning every item back
-# through pipeline setup and per-item status transactions.
-DATA_ITEMS_PER_INGEST = 200
+# content never fully materializes in memory.
+DATA_ITEMS_PER_ADD = 200
 
 _GRAPH_RECORD_KINDS = ("entity", "fact", "raw_node")
 
@@ -390,8 +387,8 @@ async def _import_streaming(
     record kind; the graph then imports inside a single pipeline run whose
     task re-streams the source twice (nodes, then facts).
     """
+    from cognee.api.v1.add import add
     from cognee.api.v1.remember.remember import RememberResult
-    from cognee.tasks.ingestion.ingest_data import ingest_data
 
     started_at = time.monotonic()
 
@@ -403,24 +400,12 @@ async def _import_streaming(
         data_item = data_item_from_record(record)
         if data_item is not None:
             pending.append(data_item)
-            if len(pending) >= DATA_ITEMS_PER_INGEST:
-                await ingest_data(
-                    pending,
-                    dataset_name=dataset_name,
-                    user=user,
-                    node_set=node_set,
-                    completed_pipeline_name="add_pipeline",
-                )
+            if len(pending) >= DATA_ITEMS_PER_ADD:
+                await add(pending, dataset_name=dataset_name, user=user, node_set=node_set)
                 data_items_stored += len(pending)
                 pending = []
     if pending:
-        await ingest_data(
-            pending,
-            dataset_name=dataset_name,
-            user=user,
-            node_set=node_set,
-            completed_pipeline_name="add_pipeline",
-        )
+        await add(pending, dataset_name=dataset_name, user=user, node_set=node_set)
         data_items_stored += len(pending)
 
     logger.info("Importing from %s (mode=preserve, streaming): %s", _source_label(source), counts)

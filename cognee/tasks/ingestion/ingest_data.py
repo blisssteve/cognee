@@ -29,7 +29,6 @@ from cognee.modules.engine.models.node_set import (
 )
 from cognee.modules.ingestion.exceptions import IngestionError
 from cognee.modules.ingestion.identify_many import identify_many
-from cognee.modules.pipelines.models import DataItemStatus
 from cognee.modules.users.methods import get_default_user
 from cognee.modules.users.models import User
 from cognee.modules.users.permissions.methods import get_specific_user_permission_datasets
@@ -143,18 +142,6 @@ def _pipeline_dataset_for(ctx, dataset_name: str | None, dataset_id: UUID | None
     return None
 
 
-def _completed_pipeline_status(
-    existing_status: dict | None, completed_pipeline_name: str | None, dataset_id: UUID
-) -> dict:
-    """Return a copied status map with direct ingestion marked complete."""
-    status = dict(existing_status or {})
-    if completed_pipeline_name:
-        per_dataset = dict(status.get(completed_pipeline_name, {}))
-        per_dataset[str(dataset_id)] = DataItemStatus.DATA_ITEM_PROCESSING_COMPLETED
-        status[completed_pipeline_name] = per_dataset
-    return status
-
-
 def _source_uri_from_input(data_item: Any) -> str | None:
     """Return an origin locator without ever treating raw text as a URI.
 
@@ -234,7 +221,6 @@ async def ingest_data(
     dataset_id: UUID | None = None,
     preferred_loaders: dict[str, dict[str, Any]] | None = None,
     importance_weight: float = 0.5,
-    completed_pipeline_name: str | None = None,
     ctx: "PipelineContext" = None,
 ):
     """Store ``data`` in ``dataset`` as ``Data`` rows (files land in storage first).
@@ -337,7 +323,7 @@ async def ingest_data(
             # its (I/O-free) save resolves to.
             carried = find_carried_source(ctx, data_item=data_item)
             if carried is None:
-                # Keep DataItem.literal_text and internal cognee_path provenance.
+                # The whole item, so DataItem.literal_text reaches the storage function.
                 stored = await save_data_item_to_storage_detailed(data_item)
                 carried = find_carried_source(ctx, file_path=stored.file_path) or stored
 
@@ -609,13 +595,7 @@ async def ingest_data(
                     data_point.label = current_label
 
                 if content_changed:
-                    data_point.pipeline_status = _completed_pipeline_status(
-                        None, completed_pipeline_name, dataset.id
-                    )
-                elif completed_pipeline_name:
-                    data_point.pipeline_status = _completed_pipeline_status(
-                        data_point.pipeline_status, completed_pipeline_name, dataset.id
-                    )
+                    data_point.pipeline_status = {}
 
                 existing_data_points.append(data_point)
                 dataset_data_map[str(data_point.id)] = True

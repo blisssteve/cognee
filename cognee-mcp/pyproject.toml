@@ -10,7 +10,7 @@ requires-python = ">=3.10,<3.14"
 
 dependencies = [
     # Resolve the same core release used by the API before installing the local source in the image.
-    "cognee[postgres-binary,docs,neo4j]==1.6.10",
+    "cognee[postgres-binary,docs,neo4j]==1.6.11",
     # FastMCP 3 ships tag-based visibility and the tool-search transform this
     # server relies on; the FastMCP vendored in the `mcp` SDK is an older fork
     # that has neither. `mcp` is still a direct dependency for its wire types.

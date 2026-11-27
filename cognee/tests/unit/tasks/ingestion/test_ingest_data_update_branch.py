@@ -1,10 +1,7 @@
 import ast
 from pathlib import Path
-from uuid import uuid4
 
 from cognee.modules.data.models import Data
-from cognee.modules.pipelines.models.DataItemStatus import DataItemStatus
-from cognee.tasks.ingestion.ingest_data import _completed_pipeline_status
 
 
 def test_data_model_has_data_size_column_not_file_size():
@@ -71,14 +68,3 @@ def test_ingest_data_update_branch_preserves_label_when_absent():
         f"{len(unguarded)} unguarded data_point.label assignment(s): a re-ingest "
         "without a label would clear the stored label"
     )
-
-
-def test_completed_pipeline_status_preserves_existing_and_marks_dataset():
-    dataset_id = uuid4()
-    original = {"cognify_pipeline": {"other": "completed"}}
-
-    result = _completed_pipeline_status(original, "add_pipeline", dataset_id)
-
-    assert result["cognify_pipeline"] == {"other": "completed"}
-    assert result["add_pipeline"][str(dataset_id)] == DataItemStatus.DATA_ITEM_PROCESSING_COMPLETED
-    assert original == {"cognify_pipeline": {"other": "completed"}}

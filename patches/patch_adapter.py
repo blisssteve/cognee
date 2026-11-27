@@ -13,6 +13,10 @@ local compatibility fixes until they are upstreamed:
    IndexError when historical duplicate relationships exist.
 4. Add bounded get_id_filtered_graph_data() support so Cognee graph completion
    does not fall back to projecting an entire FalkorDB graph.
+5. Widen add_nodes()/add_edges() signatures for Cognee provenance kwargs and
+   Cognee >= 1.6.11 keyword-only ``replace: bool = False`` on ``add_nodes()``,
+   guarded by a build-time check that ``add_nodes`` -> ``add_node`` still
+   performs unconditional in-place ``MERGE ... SET node += $properties``.
 """
 
 import importlib
@@ -324,26 +328,60 @@ if "async def get_id_filtered_graph_data(" not in text:
     changed = True
 
 # 5. Widen add_nodes/add_edges signatures for Cognee >= 1.5.3.dev provenance
-# kwargs. Upstream's add_data_points passes source_ref_key=/pipeline_run_id=
+# kwargs and Cognee >= 1.6.11 keyword-only ``replace: bool = False`` on
+# add_nodes. Upstream's add_data_points passes source_ref_key=/pipeline_run_id=
 # on EVERY graph write (None when the backend does not store provenance in the
 # graph, which is this adapter's case — its base-interface metadata methods
-# raise UnsupportedProvenanceCapability). The stock signatures take no kwargs,
-# so every write would raise TypeError. The kwargs are accepted and ignored:
-# this backend has no graph-native provenance (it uses the relational ledger),
-# so the values are always None on this deployment.
-old_add_nodes_sig = "    async def add_nodes(self, nodes: list[Node] | list[DataPoint]) -> None:"
+# raise UnsupportedProvenanceCapability). Entity consolidation and
+# consolidate_entity_descriptions also pass ``replace=True`` so backends that
+# otherwise retain an entity's first description/stamps (PostgresDemoAdapter)
+# rewrite the stored node with incoming properties.
+#
+# In Falkor 0.4.0, every add_nodes() call routes through add_node(), which
+# issues an unconditional ``MERGE (node:{node_label} {id: $node_id})`` +
+# ``SET node += $properties, node.updated_at = timestamp()`` (and vector field
+# updates). Thus incoming non-None properties always overwrite retained values
+# in place without deleting unrelated properties or edges. The build-time guard
+# assert_replace_compatible_node_upserts() below fails closed if this contract
+# ever drifts.
+old_add_nodes_sigs = (
+    (
+        "    async def add_nodes(\n"
+        "        self,\n"
+        "        nodes: list[Node] | list[DataPoint],\n"
+        "        source_ref_key: str | None = None,\n"
+        "        pipeline_run_id: str | None = None,\n"
+        "    ) -> None:"
+    ),
+    "    async def add_nodes(self, nodes: list[Node] | list[DataPoint]) -> None:",
+    (
+        "    async def add_nodes(\n"
+        "        self,\n"
+        "        nodes: list[Node] | list[DataPoint],\n"
+        "        source_ref_key=None,\n"
+        "        pipeline_run_id: Optional[str] = None,\n"
+        "    ) -> None:"
+    ),
+)
 new_add_nodes_sig = (
     "    async def add_nodes(\n"
     "        self,\n"
     "        nodes: list[Node] | list[DataPoint],\n"
-    "        source_ref_key=None,\n"
-    "        pipeline_run_id: Optional[str] = None,\n"
+    "        source_ref_key: str | None = None,\n"
+    "        pipeline_run_id: str | None = None,\n"
+    "        *,\n"
+    "        replace: bool = False,\n"
     "    ) -> None:"
 )
-if old_add_nodes_sig in text:
-    text = text.replace(old_add_nodes_sig, new_add_nodes_sig, 1)
-    changed = True
-elif "async def add_nodes(" in text and "source_ref_key" not in text.split("async def add_nodes(")[1][:400]:
+if new_add_nodes_sig in text:
+    pass
+elif any(sig in text for sig in old_add_nodes_sigs):
+    for sig in old_add_nodes_sigs:
+        if sig in text:
+            text = text.replace(sig, new_add_nodes_sig, 1)
+            changed = True
+            break
+else:
     raise RuntimeError("Unexpected add_nodes signature in " + str(path))
 
 old_add_edges_sig = "    async def add_edges(self, edges: list[EdgeData]) -> None:"
@@ -599,9 +637,58 @@ def assert_seed_anchored_id_filtered_retrieval(source: str) -> None:
         )
 
 
+def assert_replace_compatible_node_upserts(source: str) -> None:
+    """Fail the image build unless add_nodes(replace=True) unconditionally overwrites
+    incoming properties in place while preserving node identity, edges, and unrelated
+    stored properties.
+    """
+    add_nodes_marker = "    async def add_nodes("
+    add_nodes_src = _method_body(source, _exactly_one(source, add_nodes_marker), add_nodes_marker)
+    add_nodes_code = re.sub(r'"""[\s\S]*?"""', "", add_nodes_src, count=1)
+    if new_add_nodes_sig not in add_nodes_src:
+        raise RuntimeError(
+            "FalkorDB add_nodes does not expose keyword-only replace: bool = False in " + str(path)
+        )
+    required_add_nodes = (
+        "await self.add_node(node_id, properties)",
+        "await self.add_node(str(node.id), properties)",
+    )
+    missing_nodes = [f for f in required_add_nodes if f not in add_nodes_code]
+    if missing_nodes:
+        raise RuntimeError(
+            "FalkorDB add_nodes does not route tuple and DataPoint writes to add_node in "
+            + str(path)
+            + f": missing={missing_nodes}"
+        )
+
+    for writer_marker in ("    async def add_node(", "    async def create_data_point_query("):
+        writer_src = _method_body(source, _exactly_one(source, writer_marker), writer_marker)
+        writer_code = re.sub(r'"""[\s\S]*?"""', "", writer_src, count=1)
+        required_writer = (
+            "MERGE (node:{node_label} {{id: $node_id}})",
+            "SET node += $properties, node.updated_at = timestamp()",
+        )
+        forbidden_writer = (
+            "ON CREATE SET",
+            "ON MATCH",
+            "SET node =",
+            "DETACH DELETE",
+        )
+        missing_node = [f for f in required_writer if f not in writer_code]
+        found_bad = [f for f in forbidden_writer if f in writer_code]
+        if missing_node or found_bad:
+            raise RuntimeError(
+                f"FalkorDB {writer_marker.strip()} does not guarantee unconditional "
+                "in-place property overwrite in "
+                + str(path)
+                + f": missing={missing_node}, forbidden={found_bad}"
+            )
+
+
 assert_seed_anchored_id_filtered_retrieval(text)
 assert_bounded_streaming_retrieval(text)
 assert_read_only_streaming(text)
+assert_replace_compatible_node_upserts(text)
 
 if changed:
     path.write_text(text)

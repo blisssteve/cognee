@@ -9,8 +9,8 @@ from pydantic_core import PydanticUndefined
 
 
 @pytest.mark.asyncio
-async def test_remember_router_forwards_self_improvement_and_plural_session_ids(monkeypatch):
-    """The HTTP form contract must preserve public remember controls end-to-end."""
+async def test_remember_router_forwards_self_improvement_without_plural_session_ids(monkeypatch):
+    """The HTTP form contract preserves public remember controls without legacy session_ids."""
     router_module = importlib.import_module("cognee.api.v1.remember.routers.get_remember_router")
     remember_package = importlib.import_module("cognee.api.v1.remember")
     captured = {}
@@ -30,8 +30,11 @@ async def test_remember_router_forwards_self_improvement_and_plural_session_ids(
         for route in router.routes
         if route.name == "remember" and "POST" in route.methods
     )
+    signature = inspect.signature(endpoint)
+    assert "session_ids" not in signature.parameters
+
     call_kwargs = {}
-    for name, parameter in inspect.signature(endpoint).parameters.items():
+    for name, parameter in signature.parameters.items():
         default = parameter.default
         if hasattr(default, "default"):
             default = default.default
@@ -43,7 +46,6 @@ async def test_remember_router_forwards_self_improvement_and_plural_session_ids(
         datasetName="main_dataset",
         user=SimpleNamespace(id="user-1"),
         session_id="current-session",
-        session_ids=["session-a", "", "session-b"],
         self_improvement=False,
         run_in_background=True,
     )
@@ -53,14 +55,14 @@ async def test_remember_router_forwards_self_improvement_and_plural_session_ids(
     assert result == {"status": "completed"}
     assert captured["dataset_name"] == "main_dataset"
     assert captured["session_id"] == "current-session"
-    assert captured["session_ids"] == ["session-a", "session-b"]
+    assert "session_ids" not in captured
     assert captured["self_improvement"] is False
     assert captured["run_in_background"] is True
 
 
 @pytest.mark.asyncio
-async def test_remember_route_parses_repeated_session_ids_and_explicit_false(monkeypatch):
-    """Exercise FastAPI's real multipart parser and dependency wiring."""
+async def test_remember_route_parses_session_id_and_explicit_false(monkeypatch):
+    """Exercise FastAPI's real multipart parser and verify retired session_ids is ignored."""
     router_module = importlib.import_module("cognee.api.v1.remember.routers.get_remember_router")
     remember_package = importlib.import_module("cognee.api.v1.remember")
     captured = {}
@@ -96,6 +98,6 @@ async def test_remember_route_parses_repeated_session_ids_and_explicit_false(mon
     assert response.json() == {"status": "completed"}
     assert captured["dataset_name"] == "main_dataset"
     assert captured["session_id"] == "current-session"
-    assert captured["session_ids"] == ["session-a", "session-b"]
+    assert "session_ids" not in captured
     assert captured["self_improvement"] is False
     assert captured["run_in_background"] is True

@@ -1,6 +1,6 @@
+import importlib
 from types import SimpleNamespace
 from uuid import uuid4
-import importlib
 
 import pytest
 from fastapi import FastAPI
@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 
 from cognee.api.v1.remember.routers.get_remember_router import get_remember_router
 from cognee.modules.users.methods import get_authenticated_user
-
 
 MOCK_USER = SimpleNamespace(id=uuid4(), email="test@example.com", is_active=True, tenant_id=uuid4())
 
@@ -68,7 +67,7 @@ def test_remember_entry_forwards_dataset_id_to_remember(client, monkeypatch):
     assert calls[0]["user"] is MOCK_USER
 
 
-def test_remember_entry_accepts_camel_case_dataset_id(client, monkeypatch):
+def test_remember_entry_ignores_camel_case_dataset_id(client, monkeypatch):
     remember_pkg = importlib.import_module("cognee.api.v1.remember")
 
     dataset_id = uuid4()
@@ -76,7 +75,7 @@ def test_remember_entry_accepts_camel_case_dataset_id(client, monkeypatch):
 
     class FakeRememberResult:
         def to_dict(self):
-            return {"status": "session_stored", "dataset_id": str(dataset_id)}
+            return {"status": "session_stored", "dataset_id": None}
 
     async def fake_remember(entry, **kwargs):
         calls.append(kwargs)
@@ -94,7 +93,7 @@ def test_remember_entry_accepts_camel_case_dataset_id(client, monkeypatch):
     )
 
     assert response.status_code == 200
-    assert calls[0]["dataset_id"] == dataset_id
+    assert calls[0]["dataset_id"] is None
 
 
 @pytest.mark.asyncio

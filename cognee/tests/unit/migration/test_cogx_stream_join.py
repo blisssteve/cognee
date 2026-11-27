@@ -109,9 +109,9 @@ async def test_overflow_and_cancel_leave_destination_untouched(tmp_path, monkeyp
     assert (destination / "sentinel").read_text() == "old"
 
 
-def test_conflict_review_is_opt_in(monkeypatch):
+def test_conflict_review_defaults_true_and_allows_env_opt_out(monkeypatch):
     monkeypatch.delenv("IMPROVE_REVIEW_CONFLICTS", raising=False)
-    assert ImproveConfig(_env_file=None).review_conflicts is False
-    assert ImproveRunInputs.__dataclass_fields__["review_conflicts"].default is False
-    monkeypatch.setenv("IMPROVE_REVIEW_CONFLICTS", "true")
     assert ImproveConfig(_env_file=None).review_conflicts is True
+    assert ImproveRunInputs.__dataclass_fields__["review_conflicts"].default is True
+    monkeypatch.setenv("IMPROVE_REVIEW_CONFLICTS", "false")
+    assert ImproveConfig(_env_file=None).review_conflicts is False

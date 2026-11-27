@@ -1,11 +1,11 @@
 import json
-from typing import Annotated, List, Literal, Optional, Union
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-from pydantic import AliasChoices, BaseModel, Field, WithJsonSchema
+from pydantic import BaseModel, Field, WithJsonSchema
 
 from cognee import __version__ as cognee_version
 from cognee.api.upload_fields import OptionalUploadFile, drop_blank_uploads
@@ -187,14 +187,6 @@ def get_remember_router() -> APIRouter:
                 "dashboard. Leave empty for a direct add+cognify."
             ),
         ),
-        session_ids: list[EmptyExampleStr] | None = Form(
-            default=None,
-            examples=[[]],
-            description=(
-                "Existing session IDs to bridge during permanent self-improvement. "
-                "Leave empty when no session caches should be bridged."
-            ),
-        ),
         node_set: list[EmptyExampleStr] | None = Form(
             default=None,
             examples=[[]],
@@ -352,8 +344,6 @@ def get_remember_router() -> APIRouter:
           data is stored in the session cache and bridged into the permanent graph in the
           background; the session is tracked in the sessions dashboard. When omitted,
           data is ingested directly via add + cognify.
-        - **session_ids** (Optional[List[str]]): Existing session caches to bridge during
-          permanent-memory self-improvement.
         - **node_set** (Optional[List[str]]): Node identifiers for graph organisation.
         - **run_in_background** (Optional[bool]): Run the cognify step asynchronously (default: False).
         - **self_improvement** (Optional[bool]): Run the improve loop after cognify
@@ -612,7 +602,6 @@ def get_remember_router() -> APIRouter:
                 repo_specs if content_type == "code" else data,
                 dataset_name=datasetName,
                 session_id=session_id or None,
-                session_ids=[value for value in (session_ids or []) if value] or None,
                 user=user,
                 dataset_id=datasetId if datasetId else None,
                 node_set=[tag for tag in (node_set or []) if tag] or None,
@@ -677,8 +666,6 @@ def get_remember_router() -> APIRouter:
         dataset_name: str = "main_dataset"
         dataset_id: UUID | None = Field(
             default=None,
-            validation_alias=AliasChoices("dataset_id", "datasetId"),
-            examples=[""],
             description=(
                 "UUID of an existing writable dataset. Takes precedence over dataset_name "
                 "and is required to target a shared dataset by ID."
@@ -698,6 +685,11 @@ def get_remember_router() -> APIRouter:
             ),
         )
         skill_improvement: dict | None = None
+
+        client_event_id: UUID | None = Field(
+            default=None,
+            description="Stable capture event ID for QA/trace retries. Requires capture_idempotency_v1.",
+        )
 
     @router.post(
         "/entry",
@@ -730,8 +722,25 @@ def get_remember_router() -> APIRouter:
         - **skill_improvement** (Optional[dict]): Skill improvement details forwarded to
           remember when recording a skill run.
 
+        - **client_event_id** (Optional[UUID]): Stable event UUID for QA/trace capture retries.
+          Requires a SQL cache, an existing writable dataset, and a session bound to that dataset.
+          Use different IDs for separate events, even if their payloads are identical.
+          Cannot be combined with skill_improvement.
+
         ## Response
-        The returned ``RememberResult`` includes ``entry_type`` and
+        With client_event_id, returns a stable receipt containing ``status=session_stored``,
+        resolved ``dataset_name``, ``dataset_id``, ``session_ids``, ``entry_type``, ``entry_id``,
+        ``client_event_id`` and ``payload_hash``. It has no pipeline_run_id, items_processed or
+        elapsed_seconds. Authenticated retries return their own original receipt even after
+        dataset/session deletion; receipts attest to past acceptance, not current existence.
+        Reusing an event ID with different content returns HTTP 409 / capture_payload_conflict.
+        A node_set different from the one pinned on the session returns HTTP 409 /
+        session_node_set_conflict; start a new session for a different node_set.
+        HTTP 400 codes include capture_session_dataset_mismatch, capture_invalid_entry and
+        capture_skill_improvement_unsupported. A temporarily unavailable binding/cache returns 503.
+        Admission requires write permission (403); unknown dataset names return 404 without creation.
+
+        Without client_event_id, the returned ``RememberResult`` includes ``entry_type`` and
         ``entry_id`` — the ``qa_id``/``trace_id`` returned by the cache
         (or the ``qa_id`` a feedback was attached to). Use this to chain
         feedback to a freshly stored QA.
@@ -749,6 +758,42 @@ def get_remember_router() -> APIRouter:
         from cognee.api.v1.remember import remember as cognee_remember
 
         try:
+            if payload.client_event_id is not None:
+                from cognee.infrastructure.databases.cache.sql.capture import CaptureConflictError
+                from cognee.infrastructure.session.capture import (
+                    CaptureRequestError,
+                    remember_capture,
+                )
+
+                if payload.skill_improvement is not None:
+                    return JSONResponse(
+                        status_code=400,
+                        content={
+                            "error": "skill_improvement is not supported for idempotent capture",
+                            "code": "capture_skill_improvement_unsupported",
+                        },
+                    )
+                try:
+                    return await remember_capture(
+                        entry=payload.entry,
+                        client_event_id=payload.client_event_id,
+                        dataset_name=payload.dataset_name,
+                        dataset_id=payload.dataset_id,
+                        session_id=payload.session_id,
+                        user=user,
+                    )
+                except CaptureRequestError as error:
+                    return JSONResponse(
+                        status_code=400, content={"error": str(error), "code": error.code}
+                    )
+                except CaptureConflictError:
+                    return JSONResponse(
+                        status_code=409,
+                        content={
+                            "error": "client_event_id already belongs to another payload",
+                            "code": "capture_payload_conflict",
+                        },
+                    )
             result = await cognee_remember(
                 payload.entry,
                 dataset_name=payload.dataset_name,
