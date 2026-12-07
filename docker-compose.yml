@@ -1,6 +1,6 @@
 services:
   cognee:
-    image: sha256:a1ed8d60f8d5334706d28165065a156c1ccbae656014360c8ad6866d0af6b8cf
+    image: sha256:1405e9c1d145c17627328d63926545ea5e2756e83239456dd000aa50cf199867
     container_name: cognee
     env_file:
     - path: /home/steve/cognee/tmp/stable166-t95fba460/final-deployment/api.env
@@ -26,8 +26,11 @@ services:
     restart: always
     environment:
       IMPROVE_STAGES_DISABLED: global_context_index
+      GUNICORN_WORKERS: '1'
+    mem_limit: 8g
+    memswap_limit: 10g
   cognee-mcp:
-    image: sha256:7ca8db7da5c0c612e3f6096839aeb8d691b17469640cd8bce7f820446964f7e6
+    image: sha256:083e1b893958ce6f31743e35f674240a5f8185f24e11c281945147ec60a6f897
     container_name: cognee-mcp
     env_file:
     - path: /home/steve/cognee/tmp/stable166-t95fba460/final-deployment/mcp.env
@@ -51,7 +54,7 @@ services:
   frontend:
     container_name: frontend
     restart: always
-    image: sha256:577bace90a55fa548c93acbee462529a340ae60dce0e19d088c9a864ef157f15
+    image: sha256:f17734ae97e27790cf28e29332a1d75329b06d33f75dc46074b1cf9930c0d6ac
     environment:
       COGNEE_BACKEND_URL: http://wsl-cognee.taile64e8.ts.net
       COGNEE_INTERNAL_BACKEND_URL: http://cognee:8000
