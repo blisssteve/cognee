@@ -4,7 +4,10 @@ from cognee.infrastructure.databases.provenance import EdgeIdentity
 from cognee.infrastructure.engine.models.Edge import Edge
 from cognee.modules.chunking.models import DocumentChunk
 from cognee.modules.engine.models import Entity, EntityType, Timestamp
-from cognee.modules.engine.utils import generate_edge_name, generate_node_name
+from cognee.modules.engine.utils import (
+    enforce_allowed_relationship,
+    generate_node_name,
+)
 from cognee.modules.engine.utils.timestamp_from_text import timestamp_from_text
 from cognee.shared.data_models import KnowledgeGraph, Node
 from cognee.shared.logging_utils import get_logger
@@ -273,8 +276,10 @@ def _add_extracted_edges(
         if source_entity is None or target_entity is None:
             continue
 
-        relationship_name = generate_edge_name(extracted_edge.relationship_name)
-        edge_text = _strip_nonblank_text(extracted_edge.description)
+        relationship_name, edge_text = enforce_allowed_relationship(
+            extracted_edge.relationship_name,
+            _strip_nonblank_text(extracted_edge.description),
+        )
         edge_identity = EdgeIdentity(
             source_id=str(source_entity.id),
             target_id=str(target_entity.id),

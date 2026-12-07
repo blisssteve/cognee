@@ -92,3 +92,98 @@ def test_delete_skill_requires_dataset_query_param(monkeypatch):
     response = client.delete(f"/api/v1/skills/{uuid4()}")
 
     assert response.status_code == 422
+
+
+def _list_client(monkeypatch, *, authorized=True, skills=None) -> tuple[TestClient, FastAPI]:
+    app = _app()
+    user_id = uuid4()
+    app.dependency_overrides[router_module.get_authenticated_user] = lambda: SimpleNamespace(
+        id=user_id,
+        tenant_id=None,
+    )
+
+    async def fake_authorized_datasets(dataset_ids, _permission, _user):
+        if not authorized:
+            return []
+        return [SimpleNamespace(id=dataset_ids[0])]
+
+    monkeypatch.setattr(router_module, "send_telemetry", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        router_module,
+        "get_authorized_existing_datasets",
+        fake_authorized_datasets,
+    )
+
+    sample = (
+        skills
+        if skills is not None
+        else [
+            {
+                "id": "skill-1",
+                "name": "demo-skill",
+                "description": "Demo",
+            }
+        ]
+    )
+
+    async def fake_list_skills(dataset, include_inactive=False, limit=200, offset=0):
+        return sample
+
+    monkeypatch.setattr(list_module, "list_skills", fake_list_skills)
+    return TestClient(app), app
+
+
+def test_list_skills_without_trailing_slash_returns_200(monkeypatch):
+    client, _ = _list_client(monkeypatch)
+    dataset_id = str(uuid4())
+
+    response = client.get(
+        "/api/v1/skills",
+        params={"dataset_id": dataset_id},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["id"] == "skill-1"
+    assert body[0]["name"] == "demo-skill"
+
+
+def test_list_skills_with_trailing_slash_returns_200(monkeypatch):
+    client, _ = _list_client(monkeypatch)
+    dataset_id = str(uuid4())
+
+    response = client.get(
+        "/api/v1/skills/",
+        params={"dataset_id": dataset_id},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["id"] == "skill-1"
+
+
+def test_list_skills_without_trailing_slash_forbidden(monkeypatch):
+    client, _ = _list_client(monkeypatch, authorized=False)
+
+    response = client.get(
+        "/api/v1/skills",
+        params={"dataset_id": str(uuid4())},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"error": "Not authorized for this dataset"}
+
+
+def test_list_skills_openapi_schema_exposes_canonical_path_only(monkeypatch):
+    _, app = _list_client(monkeypatch)
+    paths = app.openapi()["paths"]
+
+    assert "/api/v1/skills" in paths
+    assert "get" in paths["/api/v1/skills"]
+    assert "post" in paths["/api/v1/skills"]
+    assert "/api/v1/skills/" not in paths

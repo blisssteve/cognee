@@ -142,9 +142,15 @@ def get_skills_router() -> APIRouter:
             return JSONResponse(status_code=409, content={"error": "Failed to ingest skill"})
 
     @router.get(
+        "",
+        response_model=list[SkillListItem],
+        responses={403: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+    )
+    @router.get(
         "/",
         response_model=list[SkillListItem],
         responses={403: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+        include_in_schema=False,
     )
     async def list_dataset_skills(
         dataset_id: UUID = Query(

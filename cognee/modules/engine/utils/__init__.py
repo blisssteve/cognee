@@ -2,5 +2,9 @@ from .generate_node_id import generate_node_id
 from .generate_edge_id import generate_edge_id
 from .generate_edge_object_id import generate_edge_object_id
 from .generate_node_name import generate_node_name
-from .generate_edge_name import generate_edge_name
+from .generate_edge_name import (
+    enforce_allowed_relationship,
+    generate_edge_name,
+    get_allowed_relationships,
+)
 from .timestamp_from_text import timestamp_from_text
