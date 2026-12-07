@@ -17,6 +17,12 @@ local compatibility fixes until they are upstreamed:
    Cognee >= 1.6.11 keyword-only ``replace: bool = False`` on ``add_nodes()``,
    guarded by a build-time check that ``add_nodes`` -> ``add_node`` still
    performs unconditional in-place ``MERGE ... SET node += $properties``.
+6. Filter stock 0.4.0 get_neighborhood()'s edge query by ``edge_types``
+   (stock 0.4.0 applies ``rel_filter`` only to the neighbor path query and
+   returns unfiltered edges between discovered nodes).
+7. Add bounded ``count_relations()`` and ``get_edges_between()`` overrides
+   for Cognee >= 1.6.12 hub reads using FalkorDB-compatible OpenCypher (no
+   Neo4j ``CALL { ... }`` subqueries).
 """
 
 import importlib
@@ -186,6 +192,28 @@ if "async def get_neighborhood(" not in text:
         raise RuntimeError("Could not find insertion point for get_neighborhood in " + str(path))
     text = text.replace(marker, neighborhood_method + marker, 1)
     changed = True
+else:
+    # Stock Falkor 0.4.0 implements get_neighborhood(), but applies `rel_filter`
+    # only to the neighbor path query and omits it on the subsequent edge query.
+    _old_stock_nb_edges = '''        edges_result = await self.query(
+            """
+            MATCH (n)-[r]->(m)
+            WHERE n.id IN $ids AND m.id IN $ids
+            RETURN n.id AS source, m.id AS target, type(r) AS rel, properties(r) AS props
+            """,
+            {"ids": all_ids},
+        )'''
+    _new_stock_nb_edges = '''        edges_result = await self.query(
+            f"""
+            MATCH (n)-[r{rel_filter}]->(m)
+            WHERE n.id IN $ids AND m.id IN $ids
+            RETURN n.id AS source, m.id AS target, type(r) AS rel, properties(r) AS props
+            """,
+            {"ids": all_ids},
+        )'''
+    if _old_stock_nb_edges in text:
+        text = text.replace(_old_stock_nb_edges, _new_stock_nb_edges, 1)
+        changed = True
 
 old_has_edges_block = """\
             for i, row in enumerate(result.result_set):
@@ -509,11 +537,149 @@ stream_graph_method = '''\
 
 '''
 
-# _ro_query + stream_graph_data are fully owned by this patch: remove any prior
-# copy (old shape or current) then insert the current implementation, so a
-# re-run is a content-stable no-op (idempotent) and a shape change self-heals
-# the deployed file without a fresh reinstall.
-for _owned_def in ("    async def _ro_query(", "    async def stream_graph_data("):
+hub_reads_methods = '''\
+    async def count_relations(self, node_ids: list[str], at_most: int) -> dict[str, int]:
+        """How many edges touch each of ``node_ids``, counted up to ``at_most``.
+
+        Bounded FalkorDB-compatible OpenCypher (no Neo4j ``CALL { ... }``
+        subqueries): issues one ``LIMIT $at_most`` query per distinct node id
+        via ``asyncio.gather`` so a high-degree hub never scans past ``at_most``.
+        """
+        if at_most < 0:
+            raise ValueError("at_most must be >= 0")
+        ids = list(dict.fromkeys(str(node_id) for node_id in node_ids))
+        if not ids:
+            return {}
+        limit = int(at_most)
+        if limit == 0:
+            return {node_id: 0 for node_id in ids}
+
+        count_query = """
+        MATCH (n {id: $node_id})-[r]-()
+        WITH DISTINCT r
+        LIMIT $at_most
+        RETURN count(r) AS edges
+        """
+
+        async def _count_one(node_id: str) -> int:
+            result = await self.query(
+                count_query,
+                {"node_id": node_id, "at_most": limit},
+            )
+            rows = result.result_set if (result and result.result_set) else []
+            count = int(rows[0][0]) if rows and rows[0] and rows[0][0] is not None else 0
+            return min(count, limit)
+
+        counts = await asyncio.gather(*(_count_one(node_id) for node_id in ids))
+        return dict(zip(ids, counts))
+
+    async def get_edges_between(
+        self, node_ids: list[str], other_ids: list[str]
+    ) -> Tuple[List[Tuple[str, Dict[str, Any]]], List[Tuple[str, str, str, Dict[str, Any]]]]:
+        """Retrieve edges with one end in ``node_ids`` and the other in ``other_ids``,
+        in either direction, and the endpoint nodes in ``get_neighborhood()`` shape.
+
+        Anchors each directed query on ``other_ids`` first (``WITH b``) so a
+        high-degree hub in ``node_ids`` does not expand its unrelated edges.
+        Uses FalkorDB-compatible OpenCypher (no ``CALL { ... }`` subqueries or
+        ``OR`` predicates across endpoints).
+        """
+        first = list(dict.fromkeys(str(node_id) for node_id in node_ids))
+        second = list(dict.fromkeys(str(node_id) for node_id in other_ids))
+        if not first or not second:
+            return [], []
+
+        if set(first) == set(second):
+            same_set_query = """
+            MATCH (a)
+            WHERE a.id IN $node_ids
+            WITH a
+            MATCH (a)-[r]->(b)
+            WHERE b.id IN $other_ids
+            RETURN DISTINCT a.id AS source, b.id AS target,
+                   TYPE(r) AS type, properties(r) AS properties
+            """
+            edge_results = [
+                await self.query(
+                    same_set_query,
+                    {"node_ids": first, "other_ids": second},
+                )
+            ]
+        else:
+            incoming_to_other = """
+            MATCH (b)
+            WHERE b.id IN $other_ids
+            WITH b
+            MATCH (a)-[r]->(b)
+            WHERE a.id IN $node_ids
+            RETURN DISTINCT a.id AS source, b.id AS target,
+                   TYPE(r) AS type, properties(r) AS properties
+            """
+            outgoing_from_other = """
+            MATCH (b)
+            WHERE b.id IN $other_ids
+            WITH b
+            MATCH (b)-[r]->(a)
+            WHERE a.id IN $node_ids
+            RETURN DISTINCT b.id AS source, a.id AS target,
+                   TYPE(r) AS type, properties(r) AS properties
+            """
+            edge_results = list(
+                await asyncio.gather(
+                    self.query(incoming_to_other, {"node_ids": first, "other_ids": second}),
+                    self.query(outgoing_from_other, {"node_ids": first, "other_ids": second}),
+                )
+            )
+
+        found: dict[tuple[str, str, str], tuple[str, str, str, Dict[str, Any]]] = {}
+        for edge_result in edge_results:
+            rows = edge_result.result_set if (edge_result and edge_result.result_set) else []
+            for record in rows:
+                source_id = str(record[0])
+                target_id = str(record[1])
+                rel_type = str(record[2])
+                properties = record[3] if isinstance(record[3], dict) else {}
+                resolved_source = str(properties.get("source_node_id", source_id))
+                resolved_target = str(properties.get("target_node_id", target_id))
+                edge = (resolved_source, resolved_target, rel_type, properties)
+                found[edge[:3]] = edge
+
+        edges = list(found.values())
+        ends = list(dict.fromkeys(end for edge in edges for end in edge[:2]))
+        if not ends:
+            return [], []
+
+        node_query = """
+        MATCH (n)
+        WHERE n.id IN $endpoint_ids
+        RETURN n.id AS id, properties(n) AS properties
+        """
+        node_result = await self.query(node_query, {"endpoint_ids": ends})
+        node_rows = node_result.result_set if (node_result and node_result.result_set) else []
+        nodes = [
+            (
+                str(record[0]),
+                self._deserialize_node_properties(
+                    record[1] if isinstance(record[1], dict) else {}
+                ),
+            )
+            for record in node_rows
+        ]
+        return nodes, edges
+
+'''
+
+# _ro_query + stream_graph_data + count_relations + get_edges_between are fully
+# owned by this patch: remove any prior copy (old shape or current) then insert
+# the current implementation, so a re-run is a content-stable no-op (idempotent)
+# and a shape change self-heals the deployed file without a fresh reinstall.
+_before_owned = text
+for _owned_def in (
+    "    async def _ro_query(",
+    "    async def stream_graph_data(",
+    "    async def count_relations(",
+    "    async def get_edges_between(",
+):
     text = re.sub(
         re.escape(_owned_def) + r".*?\n(?=    (?:async )?def |\Z)",
         "",
@@ -523,8 +689,9 @@ for _owned_def in ("    async def _ro_query(", "    async def stream_graph_data(
 marker = "    async def delete_data_points("
 if marker not in text:
     raise RuntimeError("Could not find insertion point for stream_graph_data in " + str(path))
-text = text.replace(marker, stream_graph_method + marker, 1)
-changed = True
+text = text.replace(marker, stream_graph_method + hub_reads_methods + marker, 1)
+if text != _before_owned:
+    changed = True
 
 
 def _exactly_one(source: str, marker: str) -> int:
@@ -685,10 +852,68 @@ def assert_replace_compatible_node_upserts(source: str) -> None:
             )
 
 
+def assert_neighborhood_filters_edge_types(source: str) -> None:
+    """Fail the build if get_neighborhood omits edge_types filtering on its edge query."""
+    marker = "    async def get_neighborhood("
+    method_source = _method_body(source, _exactly_one(source, marker), marker)
+    code_without_docstring = re.sub(r'"""[\s\S]*?"""', "", method_source, count=1)
+    has_rel_filter = "MATCH (n)-[r{rel_filter}]->(m)" in code_without_docstring
+    has_type_filter = "TYPE(r) IN $edge_types" in code_without_docstring
+    if not (has_rel_filter or has_type_filter):
+        raise RuntimeError(
+            "FalkorDB get_neighborhood does not filter edges by edge_types in " + str(path)
+        )
+
+
+def assert_bounded_hub_reads(source: str) -> None:
+    """Fail the build if count_relations/get_edges_between use Neo4j CALL subqueries
+    or regress to unbounded graph reads."""
+    count_marker = "    async def count_relations("
+    count_src = _method_body(source, _exactly_one(source, count_marker), count_marker)
+    count_code = re.sub(r'"""[\s\S]*?"""', "", count_src, count=1)
+    count_required = (
+        "MATCH (n {id: $node_id})-[r]-()",
+        "WITH DISTINCT r",
+        "LIMIT $at_most",
+        "RETURN count(r)",
+        "asyncio.gather(",
+    )
+    count_forbidden = ("CALL {", "get_edges(", "get_graph_data(")
+    missing_count = [f for f in count_required if f not in count_code]
+    bad_count = [f for f in count_forbidden if f in count_code]
+    if missing_count or bad_count:
+        raise RuntimeError(
+            "FalkorDB count_relations is not FalkorDB-safe bounded retrieval in "
+            + str(path)
+            + f": missing={missing_count}, forbidden={bad_count}"
+        )
+
+    between_marker = "    async def get_edges_between("
+    between_src = _method_body(source, _exactly_one(source, between_marker), between_marker)
+    between_code = re.sub(r'"""[\s\S]*?"""', "", between_src, count=1)
+    between_required = (
+        "RETURN DISTINCT",
+        "WHERE a.id IN $node_ids",
+        "WHERE b.id IN $other_ids",
+        "WHERE n.id IN $endpoint_ids",
+    )
+    between_forbidden = ("CALL {", "get_neighborhood(", "get_graph_data(")
+    missing_between = [f for f in between_required if f not in between_code]
+    bad_between = [f for f in between_forbidden if f in between_code]
+    if missing_between or bad_between:
+        raise RuntimeError(
+            "FalkorDB get_edges_between is not FalkorDB-safe bounded retrieval in "
+            + str(path)
+            + f": missing={missing_between}, forbidden={bad_between}"
+        )
+
+
 assert_seed_anchored_id_filtered_retrieval(text)
 assert_bounded_streaming_retrieval(text)
 assert_read_only_streaming(text)
 assert_replace_compatible_node_upserts(text)
+assert_neighborhood_filters_edge_types(text)
+assert_bounded_hub_reads(text)
 
 if changed:
     path.write_text(text)
