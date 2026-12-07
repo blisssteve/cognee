@@ -57,7 +57,6 @@ async def test_create_chunk_associations_passes_only_supported_provenance(
         "graph_provenance_write_kwargs",
         AsyncMock(return_value=provenance_kwargs),
     )
-    monkeypatch.setattr(chunk_module, "index_graph_edges", AsyncMock())
 
     result = [
         item

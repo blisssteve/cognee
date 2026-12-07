@@ -9,8 +9,9 @@ import cognee.tasks.codingagents.coding_rule_associations as rule_module
 from cognee.modules.pipelines.models import PipelineContext
 
 
-def _wire_rule_module(monkeypatch, edge):
-    """Patch add_rule_associations' collaborators; return add_data_points."""
+def _wire_rule_module(monkeypatch, graph, edge, provenance_kwargs):
+    """Patch add_rule_associations' collaborators; return (add_data_points, upsert_edges)."""
+    monkeypatch.setattr(rule_module, "get_graph_engine", AsyncMock(return_value=graph))
     monkeypatch.setattr(rule_module, "get_existing_rules", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         rule_module.LLMGateway,
@@ -22,7 +23,14 @@ def _wire_rule_module(monkeypatch, edge):
     monkeypatch.setattr(rule_module, "get_origin_edges", AsyncMock(return_value=[edge]))
     add_data_points = AsyncMock()
     monkeypatch.setattr(rule_module, "add_data_points", add_data_points)
-    return add_data_points
+    monkeypatch.setattr(
+        rule_module,
+        "graph_provenance_write_kwargs",
+        AsyncMock(return_value=provenance_kwargs),
+    )
+    upsert_edges = AsyncMock()
+    monkeypatch.setattr(rule_module, "upsert_edges", upsert_edges)
+    return add_data_points, upsert_edges
 
 
 def _ctx():
@@ -35,39 +43,49 @@ def _ctx():
 
 
 @pytest.mark.asyncio
-async def test_add_rule_associations_uses_stock_upstream_save_path(monkeypatch):
-    """2026-09-09: upstream-verbatim selected (mainline preference over the
-    former local custom_edges delegation). Save path: add_data_points(ctx=)
-    then direct graph add_edges with provenance kwargs, relational ledger
-    upsert when not stamped in-graph, and edge indexing."""
+async def test_add_rule_associations_stamps_edges_and_skips_ledger_on_graph_provenance(monkeypatch):
+    """Graph-provenance graph: edges are folded with the source ref and the
+    relational ledger is skipped (mirrors add_data_points)."""
+    graph = SimpleNamespace(add_edges=AsyncMock())
     edge = ("rule-id", "chunk-id", "rule_associated_from", {})
     ctx = _ctx()
-    add_data_points = _wire_rule_module(monkeypatch, edge)
-
-    graph_engine = SimpleNamespace(add_edges=AsyncMock())
-    monkeypatch.setattr(rule_module, "get_graph_engine", AsyncMock(return_value=graph_engine))
-    monkeypatch.setattr(
-        rule_module,
-        "graph_provenance_write_kwargs",
-        AsyncMock(return_value={"source_ref_key": None, "pipeline_run_id": None}),
+    add_data_points, upsert_edges = _wire_rule_module(
+        monkeypatch,
+        graph,
+        edge,
+        {"source_ref_key": "source-ref", "pipeline_run_id": "run-id"},
     )
-    upsert_edges = AsyncMock()
-    monkeypatch.setattr(rule_module, "upsert_edges", upsert_edges)
-    index_graph_edges = AsyncMock()
-    monkeypatch.setattr(rule_module, "index_graph_edges", index_graph_edges)
 
     await rule_module.add_rule_associations("please be clear", "rules", ctx=ctx)
 
     add_data_points.assert_awaited_once()
-    await_args = add_data_points.await_args
-    assert await_args is not None
-    assert "custom_edges" not in await_args.kwargs  # upstream: no delegation kwarg
-    assert await_args.kwargs["ctx"] is ctx
-    assert await_args.kwargs["data_points"][0].text == "Prefer clarity"
-
-    graph_engine.add_edges.assert_awaited_once_with(
-        edge and [edge], source_ref_key=None, pipeline_run_id=None
+    assert add_data_points.await_args is not None
+    assert "custom_edges" not in add_data_points.await_args.kwargs
+    assert add_data_points.await_args.kwargs["ctx"] is ctx
+    assert add_data_points.await_args.kwargs["data_points"][0].text == "Prefer clarity"
+    graph.add_edges.assert_awaited_once_with(
+        [edge], source_ref_key="source-ref", pipeline_run_id="run-id"
     )
+    upsert_edges.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_add_rule_associations_writes_ledger_on_ledger_graph(monkeypatch):
+    """Ledger graph: the fold is a no-op (no source ref), so the edges are
+    recorded in the relational rollback ledger instead."""
+    graph = SimpleNamespace(add_edges=AsyncMock())
+    edge = ("rule-id", "chunk-id", "rule_associated_from", {})
+    ctx = _ctx()
+    _add_data_points, upsert_edges = _wire_rule_module(
+        monkeypatch,
+        graph,
+        edge,
+        {"source_ref_key": None, "pipeline_run_id": None},
+    )
+
+    await rule_module.add_rule_associations("please be clear", "rules", ctx=ctx)
+
+    graph.add_edges.assert_awaited_once_with([edge], source_ref_key=None, pipeline_run_id=None)
     upsert_edges.assert_awaited_once_with(
         [edge],
         tenant_id=ctx.user.tenant_id,
@@ -76,7 +94,6 @@ async def test_add_rule_associations_uses_stock_upstream_save_path(monkeypatch):
         data_id=ctx.data_item.id,
         pipeline_run_id=ctx.pipeline_run_id,
     )
-    index_graph_edges.assert_awaited_once_with([edge])
 
 
 def test_add_rule_associations_pins_stock_upstream_persistence_contract():
@@ -84,6 +101,5 @@ def test_add_rule_associations_pins_stock_upstream_persistence_contract():
 
     assert "graph_provenance_write_kwargs" in source
     assert "upsert_edges" in source
-    assert "index_graph_edges" in source
     assert ".add_edges(" in source
     assert "custom_edges" not in source

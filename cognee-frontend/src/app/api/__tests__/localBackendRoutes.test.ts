@@ -4,7 +4,6 @@ import { GET as visualize } from "../visualize/route";
 import { GET as inventory } from "../schema/inventory/route";
 import { GET as provenance } from "../schema/provenance/route";
 import { GET as legacyProvenance } from "../schema-provenance/route";
-import { GET as signout } from "../local-signout/route";
 import { GET as runtimeConfig } from "../runtime-config/route";
 
 // jest-fetch-mock replaces global Response with node-fetch's class, which omits
@@ -64,16 +63,6 @@ it.each(routes.flatMap(route => ["cookie", "authorization", "x-api-key"].map(hea
   },
 );
 
-it("logs out against the runtime backend", async () => {
-  fetchMock.mockResponseOnce("");
-  const response = await signout(request({ cookie: "session=test" }));
-  expect(fetchMock).toHaveBeenCalledWith("http://configured.test:9100/api/v1/auth/logout", {
-    method: "POST", headers: { cookie: "session=test" },
-  });
-  expect(response.status).toBe(307);
-  expect(response.headers.get("location")).toBe("http://ui.test/local-login");
-});
-
 describe("when both COGNEE_INTERNAL_BACKEND_URL and COGNEE_BACKEND_URL are set", () => {
   beforeEach(() => {
     process.env.COGNEE_INTERNAL_BACKEND_URL = "http://internal.cognee:8000/";
@@ -86,15 +75,6 @@ describe("when both COGNEE_INTERNAL_BACKEND_URL and COGNEE_BACKEND_URL are set",
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toMatch(/^http:\/\/internal\.cognee:8000\/api\/v1\//);
     expect(fetchMock.mock.calls[0][0]).not.toContain("public.cognee.test");
-  });
-
-  it("logs out against COGNEE_INTERNAL_BACKEND_URL while redirecting on the UI origin", async () => {
-    fetchMock.mockResponseOnce("");
-    const response = await signout(request({ cookie: "session=test" }));
-    expect(fetchMock).toHaveBeenCalledWith("http://internal.cognee:8000/api/v1/auth/logout", {
-      method: "POST", headers: { cookie: "session=test" },
-    });
-    expect(response.headers.get("location")).toBe("http://ui.test/local-login");
   });
 
   it("publishes only COGNEE_BACKEND_URL from /api/runtime-config without leaking internal URL", async () => {
