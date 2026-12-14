@@ -45,6 +45,11 @@ try:
 except ImportError:
     from retrieval_utils import get_chunk_neighbors_from_graph, get_document_from_graph
 
+try:
+    from .caller_auth import CallerAuthCache, get_active_caller_credential
+except ImportError:
+    from caller_auth import CallerAuthCache, get_active_caller_credential
+
 logger = get_logger()
 
 # Read-only GETs (dataset list/status) should fail fast rather than inherit the
@@ -202,9 +207,12 @@ class CogneeClient:
         api_url: str | None = None,
         api_token: str | None = None,
         api_auth_scheme: str | None = None,
+        require_caller_auth: bool = False,
     ):
         self.api_url = api_url.rstrip("/") if api_url else None
-        self.api_token = api_token
+        self.require_caller_auth = bool(require_caller_auth)
+        self.api_token = None if self.require_caller_auth else api_token
+        self._caller_auth_cache = CallerAuthCache()
         self.default_dataset_id = (os.getenv("COGNEE_DATASET_ID") or "").strip() or None
         resolved_scheme = api_auth_scheme or os.environ.get("COGNEE_API_AUTH_SCHEME")
         self.api_auth_scheme = resolved_scheme.lower().strip() if resolved_scheme else None
@@ -240,31 +248,92 @@ class CogneeClient:
 
             self.cognee = _cognee
 
+    def _build_auth_headers(self, token: str, inbound_scheme: str | None = None) -> dict[str, str]:
+        """Build upstream auth headers for ``token`` and optional ``inbound_scheme``."""
+        headers: dict[str, str] = {}
+        if inbound_scheme == "x-api-key":
+            headers["X-Api-Key"] = token
+            if self.tenant_id:
+                headers["X-Tenant-Id"] = self.tenant_id
+            return headers
+
+        if inbound_scheme == "bearer":
+            if self.api_auth_scheme == "x-api-key" and "." not in token:
+                headers["X-Api-Key"] = token
+                if self.tenant_id:
+                    headers["X-Tenant-Id"] = self.tenant_id
+            else:
+                headers["Authorization"] = f"Bearer {token}"
+            return headers
+
+        # Cloud tenant URLs and the Docker-internal ``cognee`` service use
+        # API keys by default. Public/local HTTP clients retain upstream's
+        # Bearer default, and an explicit scheme always wins.
+        docker_api_host = bool(self.api_url and urlparse(self.api_url).hostname == "cognee")
+        implicit_api_key = self.api_auth_scheme is None and (
+            bool(self.tenant_id) or (docker_api_host and "." not in token)
+        )
+        if self.api_auth_scheme == "x-api-key" or implicit_api_key:
+            headers["X-Api-Key"] = token
+            if self.tenant_id:
+                headers["X-Tenant-Id"] = self.tenant_id
+        else:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
+
     def _get_headers(self, include_content_type: bool = True) -> dict[str, str]:
         """Get headers for API requests.
 
-        Uses X-Api-Key (+ optional X-Tenant-Id) when api_auth_scheme is "x-api-key"
-        or for tenant APIs (cloud). Otherwise it uses Authorization: Bearer,
-        matching the upstream default for local/self-hosted backends.
+        When ``require_caller_auth`` is enabled, extracts the active caller's
+        credential from the request/context and never falls back to a static key.
+        Otherwise uses X-Api-Key (+ optional X-Tenant-Id) when api_auth_scheme is
+        "x-api-key" or for tenant APIs (cloud), and Authorization: Bearer otherwise.
         """
         headers: dict[str, str] = {}
         if include_content_type:
             headers["Content-Type"] = "application/json"
+
+        if self.require_caller_auth:
+            credential = get_active_caller_credential()
+            if credential is None:
+                raise PermissionError("Caller authentication required")
+            token, scheme = credential
+            headers.update(self._build_auth_headers(token, scheme))
+            return headers
+
         if self.api_token:
-            # Cloud tenant URLs and the Docker-internal ``cognee`` service use
-            # API keys by default. Public/local HTTP clients retain upstream's
-            # Bearer default, and an explicit scheme always wins.
-            docker_api_host = bool(self.api_url and urlparse(self.api_url).hostname == "cognee")
-            implicit_api_key = self.api_auth_scheme is None and (
-                bool(self.tenant_id) or (docker_api_host and "." not in self.api_token)
-            )
-            if self.api_auth_scheme == "x-api-key" or implicit_api_key:
-                headers["X-Api-Key"] = self.api_token
-                if self.tenant_id:
-                    headers["X-Tenant-Id"] = self.tenant_id
-            else:
-                headers["Authorization"] = f"Bearer {self.api_token}"
+            headers.update(self._build_auth_headers(self.api_token))
         return headers
+
+    async def validate_caller_credential(self, token: str, scheme: str) -> bool:
+        """Validate a caller credential against ``GET /api/v1/auth/me``.
+
+        Positive validations (HTTP 200) are cached under a SHA-256 digest key
+        for 60 seconds. Returns False on HTTP 401/403 (never cached), and raises
+        RuntimeError on any other status or HTTP error so callers fail closed.
+        """
+        if not self.use_api or not self.api_url:
+            raise RuntimeError("Authentication backend unavailable")
+
+        if self._caller_auth_cache.is_valid(token, scheme):
+            return True
+
+        endpoint = f"{self.api_url}/api/v1/auth/me"
+        try:
+            response = await self.client.get(
+                endpoint,
+                headers=self._build_auth_headers(token, scheme),
+                timeout=10.0,
+            )
+        except httpx.HTTPError as exc:
+            raise RuntimeError("Authentication backend unavailable") from exc
+
+        if response.status_code == 200:
+            self._caller_auth_cache.mark_valid(token, scheme)
+            return True
+        if response.status_code in (401, 403):
+            return False
+        raise RuntimeError("Authentication backend unavailable")
 
     def _use_default_dataset_id(self, dataset_name: str | None) -> bool:
         """Return True when name-based 'main_dataset' should use COGNEE_DATASET_ID."""

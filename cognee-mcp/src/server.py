@@ -4,7 +4,7 @@ import base64
 import importlib.metadata
 import os
 import sys
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from typing import Literal
@@ -41,6 +41,23 @@ try:
     from .cognee_client import CogneeClient
 except ImportError:
     from cognee_client import CogneeClient
+
+try:
+    from .caller_auth import (
+        caller_credential_scope,
+        extract_caller_credential,
+        extract_header_value,
+        hash_token,
+        is_caller_auth_required,
+    )
+except ImportError:
+    from caller_auth import (
+        caller_credential_scope,
+        extract_caller_credential,
+        extract_header_value,
+        hash_token,
+        is_caller_auth_required,
+    )
 
 try:
     from .tool_registry import DEFAULT_TAG, MEMORY_TAG, ToolRegistry
@@ -297,7 +314,122 @@ class RemoteCallerMiddleware:
             await self.app(scope, receive, send)
 
 
-def _build_http_app(transport: str, host: str, path: str | None = None):
+class CallerAuthMiddleware:
+    """ASGI middleware enforcing per-caller inbound auth and session binding.
+
+    Installed only when ``MCP_REQUIRE_CALLER_AUTH`` is enabled. Validates every
+    non-OPTIONS, non-``/health`` HTTP request against Cognee's ``/api/v1/auth/me``
+    endpoint, enforces ``mcp-session-id`` principal binding using SHA-256 token
+    hashes, and propagates the caller's credential via ``caller_credential_scope``.
+    """
+
+    def __init__(self, app, *, max_sessions: int = 1024):
+        self.app = app
+        self._max_sessions = max_sessions
+        self._session_principals: OrderedDict[str, str] = OrderedDict()
+
+    def _record_session(self, session_id: str, principal_hash: str) -> None:
+        self._session_principals[session_id] = principal_hash
+        self._session_principals.move_to_end(session_id)
+        while len(self._session_principals) > self._max_sessions:
+            self._session_principals.popitem(last=False)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        method = (scope.get("method") or "").upper()
+        path = scope.get("path") or ""
+        if method == "OPTIONS" or (method in ("GET", "HEAD") and path == "/health"):
+            await self.app(scope, receive, send)
+            return
+
+        raw_headers = scope.get("headers") or ()
+        credential = extract_caller_credential(raw_headers)
+        if credential is None:
+            response = JSONResponse(
+                {"error": "Authentication required"},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+            await response(scope, receive, send)
+            return
+
+        token, scheme = credential
+        client = cognee_client
+        if client is None:
+            logger.warning("Caller authentication unavailable: API client not initialized")
+            response = JSONResponse(
+                {"error": "Authentication backend unavailable"},
+                status_code=503,
+            )
+            await response(scope, receive, send)
+            return
+
+        try:
+            is_valid = await client.validate_caller_credential(token, scheme)
+        except Exception as exc:
+            logger.warning(
+                "Caller authentication backend unavailable: category=%s",
+                type(exc).__name__,
+            )
+            response = JSONResponse(
+                {"error": "Authentication backend unavailable"},
+                status_code=503,
+            )
+            await response(scope, receive, send)
+            return
+
+        if not is_valid:
+            response = JSONResponse(
+                {"error": "Invalid credentials"},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+            await response(scope, receive, send)
+            return
+
+        principal_hash = hash_token(token)
+        inbound_session_id = extract_header_value(raw_headers, "mcp-session-id")
+        if inbound_session_id is not None:
+            bound_hash = self._session_principals.get(inbound_session_id)
+            if bound_hash is not None:
+                if bound_hash != principal_hash:
+                    response = JSONResponse(
+                        {"error": "Session belongs to a different principal"},
+                        status_code=403,
+                    )
+                    await response(scope, receive, send)
+                    return
+                self._session_principals.move_to_end(inbound_session_id)
+
+        async def send_wrapper(message):
+            if message.get("type") == "http.response.start":
+                status = int(message.get("status", 0))
+                if 200 <= status < 300:
+                    resp_session_id = extract_header_value(
+                        message.get("headers") or (), "mcp-session-id"
+                    )
+                    if method == "DELETE":
+                        if inbound_session_id is not None:
+                            self._session_principals.pop(inbound_session_id, None)
+                        if resp_session_id is not None:
+                            self._session_principals.pop(resp_session_id, None)
+                    elif resp_session_id is not None:
+                        self._record_session(resp_session_id, principal_hash)
+            await send(message)
+
+        with caller_credential_scope((token, scheme)):
+            await self.app(scope, receive, send_wrapper)
+
+
+def _build_http_app(
+    transport: str,
+    host: str,
+    path: str | None = None,
+    require_caller_auth: bool | None = None,
+):
     """Build the ASGI app for an HTTP-family transport, guard and CORS included.
 
     Split out from _serve_with_cors so the transport security wiring can be
@@ -346,6 +478,11 @@ def _build_http_app(transport: str, host: str, path: str | None = None):
         middleware=extra_middleware or None,
         **security_kwargs,
     )
+    enforce_caller_auth = (
+        is_caller_auth_required() if require_caller_auth is None else bool(require_caller_auth)
+    )
+    if enforce_caller_auth:
+        app.add_middleware(CallerAuthMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_get_cors_origins(),
@@ -358,14 +495,19 @@ def _build_http_app(transport: str, host: str, path: str | None = None):
 
 
 async def _serve_with_cors(
-    transport: str, host: str, port: int, log_level: str, path: str | None = None
+    transport: str,
+    host: str,
+    port: int,
+    log_level: str,
+    path: str | None = None,
+    require_caller_auth: bool | None = None,
 ):
     """Serve one of FastMCP's HTTP transports under uvicorn.
 
     FastMCP's own run_http_async() would bind the socket for us but gives no
     seam for the CORS middleware, so we build the ASGI app ourselves.
     """
-    app = _build_http_app(transport, host, path)
+    app = _build_http_app(transport, host, path, require_caller_auth=require_caller_auth)
 
     config = uvicorn.Config(
         app,
@@ -1373,13 +1515,21 @@ async def main():
 
     args = parser.parse_args()
 
+    require_caller_auth = is_caller_auth_required()
+    if require_caller_auth and not args.api_url:
+        raise ValueError("MCP_REQUIRE_CALLER_AUTH=true requires --api-url / API_URL (API mode)")
+
     # Initialize the global CogneeClient. resolve_api_token applies the
     # documented env fallback chain (CLI > COGNEE_API_KEY > COGNEE_API_TOKEN).
-    cognee_client = CogneeClient(
-        api_url=args.api_url,
-        api_token=resolve_api_token(args.api_token),
-        api_auth_scheme=args.api_auth_scheme,
-    )
+    # When per-caller auth is enabled, never retain a static API token.
+    client_kwargs = {
+        "api_url": args.api_url,
+        "api_token": None if require_caller_auth else resolve_api_token(args.api_token),
+        "api_auth_scheme": args.api_auth_scheme,
+    }
+    if require_caller_auth:
+        client_kwargs["require_caller_auth"] = True
+    cognee_client = CogneeClient(**client_kwargs)
 
     host = args.host
     port = int(args.port)
@@ -1430,13 +1580,27 @@ async def main():
             case "sse":
                 sse_path = args.path or fastmcp.settings.sse_path
                 logger.info(f"Running MCP server with SSE transport on {host}:{port}{sse_path}")
-                await _serve_with_cors("sse", host, port, args.log_level, args.path)
+                await _serve_with_cors(
+                    "sse",
+                    host,
+                    port,
+                    args.log_level,
+                    args.path,
+                    require_caller_auth=require_caller_auth,
+                )
             case "http":
                 http_path = args.path or fastmcp.settings.streamable_http_path
                 logger.info(
                     f"Running MCP server with Streamable HTTP transport on {host}:{port}{http_path}"
                 )
-                await _serve_with_cors("http", host, port, args.log_level, args.path)
+                await _serve_with_cors(
+                    "http",
+                    host,
+                    port,
+                    args.log_level,
+                    args.path,
+                    require_caller_auth=require_caller_auth,
+                )
             case _:
                 logger.info("Running MCP server with stdio")
                 # show_banner=False: the banner is cosmetic and its version check
