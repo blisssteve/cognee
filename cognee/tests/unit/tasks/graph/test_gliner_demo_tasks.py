@@ -847,10 +847,9 @@ def _task_names(tasks):
     return [t.executable.__name__ for t in tasks]
 
 
-async def _cognify_standard_tasks(*, _ensure_extractor_runtime=None, **kwargs):
+async def _cognify_standard_tasks(**kwargs):
     cognify_module = _cognify_module()
     migrations = importlib.import_module("cognee.modules.migrations.startup")
-    ensure_extractor_runtime = _ensure_extractor_runtime or AsyncMock()
     captured = {}
 
     async def execute_pipeline(**pipeline_kwargs):
@@ -869,7 +868,9 @@ async def _cognify_standard_tasks(*, _ensure_extractor_runtime=None, **kwargs):
         patch.object(migrations, "run_migrations_and_block", AsyncMock()),
         patch.object(cognify_module, "ensure_extractor_runtime", AsyncMock()),
         patch.object(cognify_module, "get_pipeline_executor", return_value=execute_pipeline),
-        patch.object(cognify_module, "ensure_extractor_runtime", ensure_extractor_runtime),
+        # These tests select task lists; runtime installation has its own suite.
+        patch.object(cognify_module, "ensure_extractor_runtime", AsyncMock()),
+        patch("cognee.tasks.graph.gliner_demo.install.gliner_runtime_installed", return_value=True),
     ):
         await cognify_module.cognify(chunk_size=512, **kwargs)
 
@@ -931,19 +932,12 @@ async def test_cognify_extractor_rejects_unknown_values_and_custom_graph_models(
 
 
 @pytest.mark.asyncio
-async def test_cognify_extractor_propagates_runtime_installer_failure():
-    from cognee.tasks.graph.gliner_demo.install import GlinerInstallError
-
-    install_error = GlinerInstallError("No package installer is available.", "installer")
-    ensure_extractor_runtime = AsyncMock(side_effect=install_error)
-    with pytest.raises(GlinerInstallError, match="No package installer"):
-        await _cognify_standard_tasks(
-            extractor="gliner_demo",
-            _ensure_extractor_runtime=ensure_extractor_runtime,
-        )
-
-    ensure_extractor_runtime.assert_awaited_once()
-    assert ensure_extractor_runtime.await_args.args[0] == "gliner_demo"
+async def test_cognify_extractor_gliner_without_the_extra_fails_with_install_hint():
+    with (
+        patch.object(tasks_module, "require_gliner2", side_effect=GlinerNotInstalledError()),
+        pytest.raises(GlinerNotInstalledError, match=r"cognee\[gliner\]"),
+    ):
+        await _cognify_standard_tasks(extractor="gliner_demo")
 
 
 @pytest.mark.asyncio

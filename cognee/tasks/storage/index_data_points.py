@@ -1,16 +1,16 @@
 import asyncio
 import os
-from dataclasses import dataclass
+from contextlib import nullcontext
 from uuid import UUID
 
 from cognee.infrastructure.databases.vector import get_vector_engine_async
 from cognee.infrastructure.databases.vector.config import get_vectordb_config
-from cognee.infrastructure.databases.vector.embeddings.config import get_embedding_context_config
 from cognee.infrastructure.databases.vector.embeddings.EmbeddingGateway import (
     embedding_request_scope,
 )
 from cognee.infrastructure.engine import DataPoint
 from cognee.shared.logging_utils import get_logger
+from cognee.shared.rate_limiting import _get_semaphore, _running_loop_id, embedding_batch_slot
 
 logger = get_logger("index_data_points")
 
@@ -47,52 +47,6 @@ def write_batch_size() -> int:
     return get_vectordb_config().vector_write_batch_size
 
 
-def _embedding_request_size(vector_engine) -> int | None:
-    """Texts the engine sends per embedding request, or None when it does not say."""
-    embedding_engine = getattr(vector_engine, "embedding_engine", None)
-    get_batch_size = getattr(embedding_engine, "get_batch_size", None)
-    if get_batch_size is None:
-        return None
-    size = get_batch_size()
-    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
-        return None
-    return size
-
-
-@dataclass(frozen=True)
-class IndexingBudget:
-    """The two bounds of one storage step, shared by every collection it indexes.
-
-    ``requests`` bounds provider requests in flight; the gateway holds a slot only
-    during a provider call. ``batches`` bounds write batches admitted at all, from
-    their first embedding request until their rows are stored, so a slow store holds
-    back embedding instead of letting embedded vectors pile up behind it.
-    """
-
-    requests: asyncio.Semaphore
-    batches: asyncio.Semaphore
-
-
-def indexing_budget(vector_engine) -> IndexingBudget:
-    """Size both bounds from ``EMBEDDING_MAX_CONCURRENT_DATA_POINTS``.
-
-    A request cannot exceed the smaller of the provider and write batch sizes. As many
-    batches are admitted as there are request slots: enough to keep every slot busy
-    while other batches write, and the number of concurrent writes there was before
-    writes and requests were sized apart. The local
-    ``COGNEE_VECTOR_INDEX_CONCURRENCY`` caps admitted write batches only;
-    0 leaves the stock batch budget unchanged.
-    """
-    max_concurrent = get_embedding_context_config().embedding_max_concurrent_data_points
-    request_size = min(
-        _embedding_request_size(vector_engine) or write_batch_size(), write_batch_size()
-    )
-    slots = max(1, max_concurrent // request_size)
-    batch_cap = _get_vector_index_concurrency()
-    batch_slots = min(slots, batch_cap) if batch_cap else slots
-    return IndexingBudget(requests=asyncio.Semaphore(slots), batches=asyncio.Semaphore(batch_slots))
-
-
 def _for_field(data_point: DataPoint, field_name: str) -> DataPoint:
     """The data point as the store should see it for ``field_name``.
 
@@ -113,26 +67,24 @@ def _for_field(data_point: DataPoint, field_name: str) -> DataPoint:
 async def index_data_points(
     data_points: list[DataPoint],
     vector_engine=None,
-    budget: IndexingBudget | None = None,
 ):
     """Index data points in the vector engine by creating embeddings for specified fields.
 
     Each ``(type, index field)`` pair is one collection. Duplicate IDs keep their
     last input and merge their tags before embedding. Its points are written in
-    batches of ``write_batch_size()`` rows; the engine embeds a batch (in requests of its
-    own size) and upserts it. ``budget`` bounds the provider requests in flight and the
-    batches admitted, embedding or being written; by default
-    ``indexing_budget(vector_engine)``, which keeps at most
-    ``embedding_max_concurrent_data_points`` (default 150, env
-    ``EMBEDDING_MAX_CONCURRENT_DATA_POINTS``) data points at the embedding engine. A
-    caller indexing several lists in one step passes one budget to all of them.
+    batches of ``write_batch_size()`` rows; the engine embeds a batch (in concurrent
+    requests of its own size) and upserts it. Batches admitted at once, embedding or
+    being written, and provider requests in flight are both bounded for the whole process
+    by ``EMBEDDING_MAX_CONCURRENT_REQUESTS`` (batches by free memory when it is 0), shared
+    with every other concurrent indexing call. ``COGNEE_VECTOR_INDEX_CONCURRENCY``
+    further limits write batches across calls on this loop (default 4, 0 disables
+    this extra limit), without shrinking the provider request pool.
 
     Args:
         data_points: List of DataPoint objects to index. Each DataPoint's metadata must
                      contain an 'index_fields' list specifying which fields to embed.
         vector_engine: Optional pre-created vector engine. Falls back to
                        ``get_vector_engine_async()`` when not supplied.
-        budget: Optional shared bounds on embedding requests and admitted batches.
 
     Returns:
         The original data_points list.
@@ -170,13 +122,20 @@ async def index_data_points(
                     point = point.model_copy(update={"belongs_to_set": tags})
             points[point.id] = point
 
-    if budget is None:
-        budget = indexing_budget(vector_engine)
     rows_per_write = write_batch_size()
+    # Reuse the limiter's loop cache and cleanup, but never its request or batch keys.
+    cap = _get_vector_index_concurrency()
+    write_slot = (
+        _get_semaphore(("vector_index_writes", _running_loop_id(), cap), cap)
+        if cap
+        else nullcontext()
+    )
 
     async def _index_batch(type_name, field_name, batch):
-        async with budget.batches:
-            with embedding_request_scope(budget.requests):
+        # A batch holds its slot from its first embedding request until its rows
+        # are stored, so a slow store holds back embedding for the whole process.
+        async with write_slot, embedding_batch_slot():
+            with embedding_request_scope():
                 await vector_engine.index_data_points(type_name, field_name, batch)
 
     tasks = []

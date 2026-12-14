@@ -38,6 +38,7 @@ from cognee.modules.pipelines.layers.setup_and_check_environment import (
 )
 from cognee.modules.pipelines.models.DataItemStatus import DataItemStatus, is_data_item_completed
 from cognee.modules.pipelines.models.PipelineRunInfo import PipelineRunCompleted
+from cognee.modules.pipelines.operations.reserve_pipeline_run import ReservedPipelineRun
 from cognee.modules.pipelines.operations.run_tasks import run_tasks
 from cognee.modules.pipelines.tasks.task import Task, pipeline_needs_llm
 from cognee.modules.users.models import User
@@ -89,10 +90,13 @@ def _filter_incremental_data_to_process(data: list[Data], dataset: Dataset, pipe
     dataset_id = str(dataset.id)
 
     for item in data:
-        status = (item.pipeline_status or {}).get(pipeline_name, {}).get(dataset_id)
+        slots = (getattr(item, "pipeline_status", None) or {}).get(pipeline_name) or {}
+        status = slots.get(dataset_id)
         if is_data_item_completed(status):
             skipped_completed += 1
             continue
+        if isinstance(status, dict):
+            status = status.get("status")
         if status == DataItemStatus.DATA_ITEM_PROCESSING_ERRORED and not retry_errored:
             skipped_errored += 1
             continue
@@ -127,27 +131,39 @@ async def run_pipeline(
     extras: dict | None = None,
     after_run_completed: Callable[[], Awaitable[Any]] | None = None,
     after_items_ran: Callable[[], Awaitable[Any]] | None = None,
+    before_run: Callable[[list, Dataset], Awaitable[None]] | None = None,
     data_item_executor: DataItemExecutor | None = None,
+    reserved_run: ReservedPipelineRun | None = None,
 ):
     """Run ``tasks`` over each authorized dataset and yield its ``PipelineRunInfo`` events.
 
     An async generator: iterate it to drive the runs. Datasets run one after another,
     each under its dataset lock (see ``run_pipeline_per_dataset``), and each yields
     ``PipelineRunStarted`` followed by ``PipelineRunCompleted`` or ``PipelineRunErrored``.
-    With ``incremental_loading`` or ``data_cache`` set, a data item already completed for
-    ``pipeline_name`` in that dataset is skipped, recorded as
-    ``PipelineRunAlreadyCompleted`` in the run's ``data_ingestion_info``.
+    With ``incremental_loading`` or ``data_cache`` set, dataset-wide reads select only
+    pending items. By default, previously errored rows are excluded too; set
+    ``COGNEE_RETRY_ERRORED_ITEMS=true`` to retry them. The remaining rows are subject
+    to ``COGNEE_MAX_IMPLICIT_PIPELINE_ITEMS`` (default 100, nonpositive disables it).
+    If none remain, no events are yielded for that dataset unless continuing a reserved
+    run. Explicitly supplied completed items still produce ``PipelineRunAlreadyCompleted``
+    entries.
 
     ``datasets`` takes names or ids. Omitted, the run covers every dataset the user may
     write to. A name the user has no dataset for creates that dataset; an unknown
     ``UUID``, or no dataset at all, raises ``DatasetNotFoundError``. ``data`` limits the
-    run to those items; without it each dataset's run covers all of its rows.
+    run to those items, and a ``Data`` row or its id (a ``UUID``) selects that row;
+    without it each dataset covers pending rows when incremental loading or caching is
+    enabled, and all rows otherwise.
     ``llm_config`` and ``embedding_config`` apply inside each dataset's database context.
 
     ``tasks`` is either the task list every data item runs, or a callable
     mapping one item to its task list (a task resolver — see ``run_tasks``);
     items resolved to different lists still share one run per dataset.
     ``extras`` carries caller-resolved context into each item's PipelineContext.
+    ``data=None`` runs the whole dataset; ``data=[]`` selects nothing: no task runs, but
+    the run is still recorded and its hooks fire.
+    ``before_run`` is awaited with each dataset's selected rows and the dataset, under
+    that dataset's lock, before its tasks run.
 
     Whether the run needs the LLM drives the first-use LLM connection probe
     (skipped-but-never-marked-done when not needed; embeddings are always
@@ -165,7 +181,12 @@ async def run_pipeline(
 
     ``data_item_executor`` may run this call's data items in other processes
     (see ``cognee.modules.pipelines.execution``). It applies to this call only
-    and comes before an executor registered for the process."""
+    and comes before an executor registered for the process.
+
+    ``reserved_run`` is a run recorded as started before this call
+    (``reserve_pipeline_run``), which the dataset's run continues instead of starting
+    its own (see ``run_tasks``). The call must cover that run's dataset and no other,
+    or it raises ``ValueError`` before any dataset runs."""
     if tasks is None:
         raise ValueError(
             "run_pipeline requires tasks: a task list or a per-item task resolver callable"
@@ -181,6 +202,8 @@ async def run_pipeline(
     )
 
     user, authorized_datasets = await resolve_authorized_user_datasets(datasets, user)
+    if reserved_run is not None:
+        reserved_run.require_only_dataset(authorized_datasets)
 
     # TODO: If multiple datasets are provided, we currently run them sequentially to avoid overwhelming the system with too many concurrent pipeline runs.
     #       In the future, we could consider adding concurrency here with proper resource management and limits.
@@ -201,7 +224,9 @@ async def run_pipeline(
             extras=extras,
             after_run_completed=after_run_completed,
             after_items_ran=after_items_ran,
+            before_run=before_run,
             data_item_executor=data_item_executor,
+            reserved_run=reserved_run,
         )
         run_completed = False
         try:
@@ -227,7 +252,7 @@ async def run_pipeline_per_dataset(
     dataset: Dataset,
     user: User,
     tasks: list[Task] | Callable[[Any], list[Task]] | None = None,
-    data: list[Data] | None = None,
+    data: list[Data | UUID] | None = None,
     pipeline_name: str = "custom_pipeline",
     incremental_loading=False,
     data_per_batch: int = 20,
@@ -238,7 +263,9 @@ async def run_pipeline_per_dataset(
     extras: dict | None = None,
     after_run_completed: Callable[[], Awaitable[Any]] | None = None,
     after_items_ran: Callable[[], Awaitable[Any]] | None = None,
+    before_run: Callable[[list, Dataset], Awaitable[None]] | None = None,
     data_item_executor: DataItemExecutor | None = None,
+    reserved_run: ReservedPipelineRun | None = None,
 ):
     """Run one dataset's pipeline under its dataset lock and yield its run events.
 
@@ -249,60 +276,63 @@ async def run_pipeline_per_dataset(
     ``cognify_session`` calling ``add()`` / ``cognify()``) reuses the lock its ancestor
     holds instead of deadlocking on it.
 
-    ``Data`` rows in ``data`` are read again once the lock is held, so tasks see each row
-    as it is now and rows deleted meanwhile are dropped; without ``data`` the run covers
-    every row of the dataset. The remaining arguments pass through to ``run_tasks``.
+    ``Data`` rows in ``data``, given as rows or by id, are read once the lock is held, so
+    tasks see each row as it is now, and once however often it was selected. Rows deleted
+    meanwhile are dropped, and an id that names no row of the dataset raises (see
+    ``get_selected_dataset_data``). With ``data`` None the run covers pending rows when
+    incremental loading or caching is enabled, otherwise every row; an empty list runs
+    over none (an add whose sources had nothing new).
+    The remaining arguments pass through to ``run_tasks``.
     Callers normally use ``run_pipeline``, which authorizes the user and datasets first.
     """
 
     # The actual work of a single run, factored out so it can run either under
     # the per-dataset lock (normal case) or directly (re-entrant case below).
     async def _run_body():
-        implicit_dataset_run = data is None
-        if not implicit_dataset_run and isinstance(data, (list, tuple, set)) and not data:
-            logger.info(
-                "Explicit empty data selection for pipeline %s on dataset %s; skipping run.",
-                pipeline_name,
-                dataset.id,
-            )
-            return
         # Read under the dataset lock, so the run sees each selected row as it is now.
+        pending_only = incremental_loading or data_cache
         body_data = (
             await get_selected_dataset_data(dataset.id, data)
-            if not implicit_dataset_run
-            else await get_dataset_data(dataset_id=dataset.id)
+            if data is not None
+            else await get_dataset_data(
+                dataset_id=dataset.id,
+                pending_pipeline=pipeline_name if pending_only else None,
+            )
         )
 
-        if implicit_dataset_run and incremental_loading:
-            body_data, skipped_completed, skipped_errored = _filter_incremental_data_to_process(
+        if data is None and pending_only:
+            # SQL already excludes completed rows. Account for retry policy before
+            # sizing the backlog or exposing it to the hook and staged indexing.
+            body_data, _, skipped_errored = _filter_incremental_data_to_process(
                 body_data, dataset, pipeline_name
             )
             logger.info(
-                "Implicit incremental pipeline %s for dataset %s: pending=%s skipped_completed=%s skipped_errored=%s",
+                "Implicit pipeline %s for dataset %s: pending=%s skipped_errored=%s",
                 pipeline_name,
                 dataset.id,
                 len(body_data),
-                skipped_completed,
                 skipped_errored,
             )
-            if not body_data:
-                logger.info(
-                    "Implicit incremental pipeline %s for dataset %s has no pending data; skipping run.",
-                    pipeline_name,
-                    dataset.id,
-                )
+            # A reservation already has a STARTED row. Even with no items it must
+            # reach run_tasks to record the terminal event and release ownership.
+            if not body_data and reserved_run is None:
                 return
 
             max_items = _max_implicit_pipeline_items()
             if max_items > 0 and len(body_data) > max_items:
                 raise RuntimeError(
-                    f"Refusing implicit incremental pipeline {pipeline_name} for dataset {dataset.id}: "
-                    f"{len(body_data)} pending items exceeds COGNEE_MAX_IMPLICIT_PIPELINE_ITEMS={max_items}. "
+                    f"Refusing implicit incremental pipeline {pipeline_name} "
+                    f"for dataset {dataset.id}: "
+                    f"{len(body_data)} pending items exceeds "
+                    f"COGNEE_MAX_IMPLICIT_PIPELINE_ITEMS={max_items}. "
                     "Run a targeted processor or raise the limit intentionally."
                 )
-        # The run always proceeds. Concurrent runs on one dataset are serialized
-        # by the per-dataset lock, and already-processed documents are skipped
-        # per item by incremental loading, not by this dataset's run history.
+
+        if before_run is not None:
+            await before_run(body_data, dataset)
+
+        # Explicit selections (even []) keep the run lifecycle. Their completion
+        # checks belong to the item runner so callers see each selected outcome.
         pipeline_run = run_tasks(
             tasks,
             dataset.id,
@@ -319,6 +349,7 @@ async def run_pipeline_per_dataset(
             after_run_completed=after_run_completed,
             after_items_ran=after_items_ran,
             data_item_executor=data_item_executor,
+            reserved_run=reserved_run,
         )
 
         async with aclosing(pipeline_run):
@@ -336,5 +367,12 @@ async def run_pipeline_per_dataset(
             await get_dataset_lock(dataset.id),
             aclosing(drive_marking_held(dataset.id, body)) as source,
         ):
+            # Only the outermost run provisions/checks storage. Nested runs reuse
+            # its lock and preflight, before any payload read or run ID is emitted.
+            from cognee.infrastructure.databases.utils.preflight_dataset_storage import (
+                preflight_dataset_storage,
+            )
+
+            await preflight_dataset_storage(dataset)
             async for run_info in source:
                 yield run_info

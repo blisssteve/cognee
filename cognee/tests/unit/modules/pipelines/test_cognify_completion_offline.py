@@ -83,13 +83,23 @@ class CognifyCompletionTests(unittest.IsolatedAsyncioTestCase):
             "is_item_stamped",
         )
         self.complete = scope["DataItemStatus"].DATA_ITEM_PROCESSING_COMPLETED.value
+        preflight = SimpleNamespace(preflight_dataset_storage=AsyncMock())
+
+        def stub_import(name, *args):
+            if name == "cognee.infrastructure.databases.utils.preflight_dataset_storage":
+                return preflight
+            raise AssertionError(name)
+
         scope.update(
+            __builtins__=dict(vars(builtins), __import__=stub_import),
             aclosing=aclosing,
             os=os,
             logger=logging.getLogger(__name__),
             held_datasets=ContextVar("held_datasets", default=frozenset()),
             get_dataset_lock=AsyncMock(side_effect=self.locks.__getitem__),
-            get_dataset_data=AsyncMock(side_effect=lambda dataset_id: self.rows[dataset_id]),
+            get_dataset_data=AsyncMock(
+                side_effect=lambda dataset_id, pending_pipeline=None: self.rows[dataset_id]
+            ),
             get_selected_dataset_data=AsyncMock(side_effect=lambda _, data: data),
             resolve_authorized_user_datasets=self.resolve,
             setup_and_check_environment=AsyncMock(),
@@ -132,7 +142,7 @@ class CognifyCompletionTests(unittest.IsolatedAsyncioTestCase):
             "_failure",
         )
         scope.update(
-            _SHARED_RUN_PARAMS=("incremental_loading",),
+            _SHARED_RUN_PARAMS=("incremental_loading", "data_cache"),
             PipelineRunAlreadyCompleted=type("AlreadyCompleted", (), {}),
             asyncio=SimpleNamespace(create_task=self.schedule),
             _BACKGROUND_PIPELINE_TASKS=self.tasks,
@@ -199,6 +209,8 @@ class CognifyCompletionTests(unittest.IsolatedAsyncioTestCase):
                 "PipelineRunErrored": Errored,
                 "LLMPaymentRequiredError": type("LLMPaymentRequiredError", (Exception,), {}),
                 "CogneeApiError": type("CogneeApiError", (Exception,), {}),
+                "CogneeValidationError": type("CogneeValidationError", (Exception,), {}),
+                "checked_codegraph_config": lambda cfg: cfg,
                 "JSONResponse": SimpleNamespace,
                 "ErrorResponse": lambda **kwargs: SimpleNamespace(model_dump=lambda: kwargs),
                 "status": SimpleNamespace(HTTP_500_INTERNAL_SERVER_ERROR=500),
@@ -209,6 +221,8 @@ class CognifyCompletionTests(unittest.IsolatedAsyncioTestCase):
         payload = SimpleNamespace(
             datasets=None,
             dataset_ids=[dataset.id for dataset in datasets],
+            data_ids=None,
+            codegraph_config=None,
             run_in_background=True,
             ontology_key=None,
             graph_model=None,
@@ -288,7 +302,7 @@ class CognifyCompletionTests(unittest.IsolatedAsyncioTestCase):
                     await self.per_dataset(dataset)
                 self.assertEqual(self.runs, [])
 
-    async def test_explicit_empty_data_is_a_noop_without_dataset_sweep(self):
+    async def test_explicit_empty_data_runs_empty_without_dataset_sweep(self):
         dataset = self.dataset(pending=3)
         async with aclosing(
             self.run_per_dataset(
@@ -300,8 +314,8 @@ class CognifyCompletionTests(unittest.IsolatedAsyncioTestCase):
             )
         ) as run:
             events = [event async for event in run]
-        self.assertEqual(events, [])
-        self.assertEqual(self.runs, [])
+        self.assertEqual([type(event) for event in events], [Started, Completed])
+        self.assertEqual(self.runs, [(COGNIFY, dataset.id, [])])
 
 
 if __name__ == "__main__":
