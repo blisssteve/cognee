@@ -105,7 +105,7 @@ LABEL org.opencontainers.image.description="Cognee MCP Server with API mode supp
 # Verify that installed cognee source matches the local build context exactly
 COPY ./cognee /tmp/cognee-build-source
 COPY patches/verify_installed_cognee.py /tmp/verify_installed_cognee.py
-RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /tmp/cognee-build-source --version 1.6.13
+RUN /app/.venv/bin/python /tmp/verify_installed_cognee.py --source /tmp/cognee-build-source --version 1.6.14
 
 USER cognee
 

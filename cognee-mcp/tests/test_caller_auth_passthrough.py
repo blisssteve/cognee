@@ -296,15 +296,15 @@ def test_upstream_auth_errors_fail_closed_with_503_and_no_token_leak(
     monkeypatch.setenv("MCP_CORS_ALLOW_ORIGINS", "http://localhost:3000")
     app = server._build_http_app("http", "127.0.0.1", require_caller_auth=True)
 
-    with caplog.at_level(logging.WARNING):
-        with TestClient(app, base_url="http://127.0.0.1:8000") as tc:
-            resp = tc.post(
-                "/mcp",
-                headers=_mcp_headers(
-                    {"X-Api-Key": secret_token, "Origin": "http://localhost:3000"}
-                ),
-                json=_mcp_init_payload(),
-            )
+    with (
+        caplog.at_level(logging.WARNING),
+        TestClient(app, base_url="http://127.0.0.1:8000") as tc,
+    ):
+        resp = tc.post(
+            "/mcp",
+            headers=_mcp_headers({"X-Api-Key": secret_token, "Origin": "http://localhost:3000"}),
+            json=_mcp_init_payload(),
+        )
 
     assert resp.status_code == 503
     assert resp.json() == {"error": "Authentication backend unavailable"}
@@ -703,3 +703,119 @@ def test_main_wires_require_caller_auth_without_static_token(monkeypatch):
     assert captured["api_token"] is None
     assert captured["require_caller_auth"] is True
     assert captured["serve_kwargs"]["require_caller_auth"] is True
+
+
+# ---------------------------------------------------------------------------
+# Per-caller identity isolation & canonical dataset UUID forwarding
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_caller_user_id_does_not_leak_across_callers_when_require_caller_auth_enabled():
+    seen_auth: list[tuple[str, str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = request.headers.get("x-api-key")
+        seen_auth.append((request.method, request.url.path, key))
+        if request.url.path == "/api/v1/users/me":
+            if key == "key-alpha":
+                return httpx.Response(200, json={"id": "user-alpha"})
+            if key == "key-beta":
+                return httpx.Response(200, json={"id": "user-beta"})
+            return httpx.Response(401, json={"detail": "unauthorized"})
+        if request.url.path == "/api/v1/sessions":
+            return httpx.Response(
+                200,
+                json={
+                    "sessions": [{"session_id": "s1", "user_id": "user-alpha"}],
+                    "total": 1,
+                    "limit": 20,
+                    "offset": 0,
+                    "has_more": False,
+                },
+            )
+        if request.url.path == "/api/v1/sessions/s1":
+            if request.method == "GET":
+                return httpx.Response(200, json={"session_id": "s1", "user_id": "user-alpha"})
+            if request.method == "DELETE":
+                return httpx.Response(200, json={"deleted": True})
+        if request.url.path == "/api/v1/remember/entry":
+            return httpx.Response(200, json={"status": "session_stored"})
+        return httpx.Response(404, json={"detail": "Not Found"})
+
+    client = _make_mock_client(handler, require_caller_auth=True)
+    try:
+        with caller_auth.caller_credential_scope(("key-alpha", "x-api-key")):
+            assert await client.caller_user_id() == "user-alpha"
+            assert "_caller_user_id" not in client.__dict__
+            page_alpha = await client.list_sessions()
+            assert page_alpha["sessions"][0]["owned_by_caller"] is True
+            detail_alpha = await client.get_session("s1")
+            assert detail_alpha is not None and detail_alpha["owned_by_caller"] is True
+
+        with caller_auth.caller_credential_scope(("key-beta", "x-api-key")):
+            assert await client.caller_user_id() == "user-beta"
+            assert "_caller_user_id" not in client.__dict__
+            page_beta = await client.list_sessions()
+            assert page_beta["sessions"][0]["owned_by_caller"] is False
+            detail_beta = await client.get_session("s1")
+            assert detail_beta is not None and detail_beta["owned_by_caller"] is False
+            fb = await client.add_feedback(session_id="s1", qa_id="qa-1", score=5)
+            assert fb == {"updated": True, "error": None}
+            assert await client.delete_session("s1") is True
+    finally:
+        await client.close()
+
+    assert ("POST", "/api/v1/remember/entry", "key-beta") in seen_auth
+    assert ("DELETE", "/api/v1/sessions/s1", "key-beta") in seen_auth
+
+
+@pytest.mark.asyncio
+async def test_session_entry_and_remember_turn_forward_default_dataset_id(monkeypatch):
+    canonical_id = "00000000-0000-0000-0000-0000000000d1"
+    explicit_id = "00000000-0000-0000-0000-0000000000d2"
+    monkeypatch.setenv("COGNEE_DATASET_ID", canonical_id)
+
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/remember/entry"
+        payloads.append(json.loads(request.content.decode()))
+        return httpx.Response(
+            200,
+            json={
+                "status": "session_stored",
+                "entry_id": "qa-1",
+                "dataset_id": payloads[-1].get("dataset_id"),
+            },
+        )
+
+    client = _make_mock_client(handler, require_caller_auth=False, api_token="tok")
+    try:
+        await client.remember("hello", session_id="sess-1")
+        await client.remember("hello", dataset_name="other_ds", session_id="sess-2")
+        await client.remember_turn(session_id="sess-3", question="q", answer="a")
+        await client.remember_turn(
+            session_id="sess-4", question="q", answer="a", dataset_id=explicit_id
+        )
+        await client.remember_turn(
+            session_id="sess-5", question="q", answer="a", dataset_name="other_ds"
+        )
+    finally:
+        await client.close()
+
+    assert len(payloads) == 5
+    # remember() with default dataset forwards COGNEE_DATASET_ID
+    assert payloads[0]["dataset_id"] == canonical_id
+    assert payloads[0]["session_id"] == "sess-1"
+    # remember() with explicit non-default dataset does not inject COGNEE_DATASET_ID
+    assert "dataset_id" not in payloads[1]
+    assert payloads[1]["dataset_name"] == "other_ds"
+    # remember_turn() with default dataset and no dataset_id forwards COGNEE_DATASET_ID
+    assert payloads[2]["dataset_id"] == canonical_id
+    assert payloads[2]["session_id"] == "sess-3"
+    # remember_turn() with explicit dataset_id preserves caller's dataset_id
+    assert payloads[3]["dataset_id"] == explicit_id
+    # remember_turn() with explicit non-default dataset does not inject COGNEE_DATASET_ID
+    assert "dataset_id" not in payloads[4]
+    assert payloads[4]["dataset_name"] == "other_ds"
